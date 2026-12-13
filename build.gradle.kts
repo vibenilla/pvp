@@ -19,7 +19,9 @@ java {
 val minestomVersion = "2026.12.08a-26.4"
 val mcVersion = "26.4"
 val date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
-version = "$date-$mcVersion"
+val releaseSuffix = providers.gradleProperty("releaseSuffix").orElse("").get()
+require(releaseSuffix.matches(Regex("[a-z]*"))) { "Release suffix must contain only lowercase letters" }
+version = "$date$releaseSuffix-$mcVersion"
 
 publishing {
     publications {
@@ -82,6 +84,7 @@ repositories {
 dependencies {
     compileOnly("net.minestom:minestom:$minestomVersion")
     compileOnly("it.unimi.dsi:fastutil:8.5.12")
+    compileOnly("org.jspecify:jspecify:1.0.0")
     testImplementation("net.minestom:minestom:$minestomVersion")
     testImplementation("net.minestom:testing:$minestomVersion")
     testImplementation("org.junit.jupiter:junit-jupiter:5.13.4")

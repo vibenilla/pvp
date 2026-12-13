@@ -2,6 +2,15 @@ name: Release
 
 on:
   workflow_dispatch:
+    inputs:
+      suffix:
+        description: Lowercase suffix for a same-day release
+        type: string
+        required: false
+      notes:
+        description: Release notes (generated if omitted)
+        type: string
+        required: false
 
 permissions:
   contents: write
@@ -9,6 +18,8 @@ permissions:
 jobs:
   release:
     runs-on: ubuntu-latest
+    env:
+      ORG_GRADLE_PROJECT_releaseSuffix: ${{ inputs.suffix }}
     permissions:
       contents: write
 
@@ -37,6 +48,10 @@ jobs:
             echo "Could not determine project version."
             exit 1
           fi
+          if git tag --list "$VERSION" | grep -Fxq "$VERSION"; then
+            echo "Tag $VERSION already exists."
+            exit 1
+          fi
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
           echo "Releasing $VERSION"
 
@@ -53,10 +68,6 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
-          if git tag --list "$VERSION" | grep -Fxq "$VERSION"; then
-            echo "Tag $VERSION already exists."
-            exit 1
-          fi
           git tag "$VERSION"
           git push origin "$VERSION"
 
@@ -64,7 +75,9 @@ jobs:
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.version }}
-          generate_release_notes: true
+          name: ${{ steps.version.outputs.version }}
+          body: ${{ inputs.notes }}
+          generate_release_notes: ${{ inputs.notes == '' }}
           files: build/libs/*.jar
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
