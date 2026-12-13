@@ -9,15 +9,15 @@ import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.ItemEntity;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.Material;
+import net.minestom.server.network.packet.server.play.EntityImpulsePacket;
 import net.minestom.server.network.packet.server.play.EntityVelocityPacket;
 import net.minestom.server.network.packet.server.play.ExplosionPacket;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
 
-import java.util.Objects;
-
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,7 +56,7 @@ public final class VanillaExplosionSupplierTest {
     }
 
     @Test
-    public void plainPlayerGetsKnockbackThroughTheExplosionPacket(Env env) {
+    public void plainPlayerGetsKnockbackThroughAnEntityImpulse(Env env) {
         var featureSet = CombatFeatures.empty()
                 .add(CombatFeatures.VANILLA_FALL)
                 .add(CombatFeatures.VANILLA_EXPLOSION)
@@ -68,16 +68,17 @@ public final class VanillaExplosionSupplierTest {
         var player = connection.connect(instance, new Pos(0.0, 40.0, 0.0));
         player.setGameMode(GameMode.SURVIVAL);
         var explosions = connection.trackIncoming(ExplosionPacket.class);
+        var impulses = connection.trackIncoming(EntityImpulsePacket.class);
         var velocities = connection.trackIncoming(EntityVelocityPacket.class);
 
         instance.explode(2.0F, 40.0F, 0.0F, 4.0F);
 
-        var knockback = explosions.collect().stream()
-                .map(ExplosionPacket::playerKnockback)
-                .filter(Objects::nonNull)
+        var knockback = impulses.collect().stream()
+                .map(EntityImpulsePacket::impulse)
                 .findFirst();
         assertTrue(knockback.isPresent());
         assertTrue(knockback.get().x() < 0.0);
+        assertFalse(explosions.collect().isEmpty());
         assertTrue(velocities.collect().isEmpty());
     }
 

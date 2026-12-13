@@ -123,7 +123,7 @@ public class VanillaItemDamageFeature implements ItemDamageFeature {
         var damageResistantTypes = damageResistant.types();
         var damageTypeKey = MinecraftServer.getDamageTypeRegistry().getKey(damageType);
 
-        return damageTypeKey == null || !damageResistantTypes.contains(damageTypeKey);
+        return damageTypeKey == null || !damageResistantTypes.contains(MinecraftServer.getDamageTypeRegistry(), damageTypeKey);
     }
 
 	private static void triggerEquipmentBreak(LivingEntity entity, EquipmentSlot slot) {

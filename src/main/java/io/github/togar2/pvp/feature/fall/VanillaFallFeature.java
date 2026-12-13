@@ -417,11 +417,20 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
     private void playBlockFallSound(LivingEntity entity, Block block) {
         if (block.air()) return;
 
-        var soundType = block.blockSoundType();
+        var blockSoundSet = block.blockSoundSet();
+        if (blockSoundSet == null) return;
+
+        var instance = entity.getInstance();
+        if (instance == null) return;
+
+        var soundType = instance.registries().blockSoundSet().get(blockSoundSet);
         if (soundType == null) return;
 
+        var fallSound = soundType.fallSound();
+        if (fallSound == null) return;
+
         entity.getViewersAsAudience().playSound(Sound.sound(
-                soundType.fallSound(),
+                fallSound,
                 entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
                 soundType.volume() * 0.5F, soundType.pitch() * 0.75F
         ), entity);

@@ -28,6 +28,7 @@ import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
+import net.minestom.server.network.packet.server.play.EntityImpulsePacket;
 import net.minestom.server.network.packet.server.play.ExplosionPacket;
 import net.minestom.server.particle.Particle;
 import net.minestom.server.sound.SoundEvent;
@@ -70,8 +71,6 @@ public final class VanillaExplosionSupplier implements ExplosionSupplier {
                                      float strength, @Nullable CompoundBinaryTag additionalData,
                                      @Nullable Entity sourceEntityOverride, @Nullable Entity causingEntityOverride) {
         return new Explosion(centerX, centerY, centerZ, strength) {
-            private final Map<Player, Vec> playerKnockback = new HashMap<>();
-
             @Override
             protected List<Point> prepare(Instance instance) {
                 var blocks = new ArrayList<Point>();
@@ -222,7 +221,7 @@ public final class VanillaExplosionSupplier implements ExplosionSupplier {
                             VanillaExplosionSupplier.this.fallFeature.resetPostImpulseGraceTime(player);
 
                             if (this.shouldApplyPlayerKnockback(player)) {
-                                this.playerKnockback.put(player, knockbackVec);
+                                player.sendPacket(new EntityImpulsePacket(player.getEntityId(), knockbackVec));
                                 if (player instanceof CombatPlayer custom) {
                                     custom.setVelocityNoUpdate(velocity -> velocity.add(knockbackVec.mul(tps)));
                                 }
@@ -274,21 +273,17 @@ public final class VanillaExplosionSupplier implements ExplosionSupplier {
                 for (var player : instance.getPlayers()) {
                     if (player.getPosition().distanceSquared(centerPoint) >= 4096.0) continue;
 
-                    var knockbackVec = this.playerKnockback.get(player);
                     player.sendPacket(
                             new ExplosionPacket(
                                     new Vec(centerX, centerY, centerZ),
                                     this.getStrength(),
                                     blocks.size(),
-                                    knockbackVec,
                                     explosionParticle,
                                     SoundEvent.ENTITY_GENERIC_EXPLODE,
-                                    VanillaExplosionSupplier.this.PARTICLES,
-                                    true
+                                    VanillaExplosionSupplier.this.PARTICLES
                             )
                     );
                 }
-                this.playerKnockback.clear();
 
                 if (additionalData != null && additionalData.keySet().contains("fire")) {
                     if (additionalData.getBoolean("fire")) {

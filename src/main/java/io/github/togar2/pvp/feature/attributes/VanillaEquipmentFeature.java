@@ -131,7 +131,7 @@ public class VanillaEquipmentFeature implements EquipmentFeature, RegistrableFea
 
         var allowedEntities = equippable.allowedEntities();
         return equippable.slot() == slot
-                && (allowedEntities == null || allowedEntities.contains(EntityType.PLAYER));
+                && (allowedEntities == null || allowedEntities.contains(EntityType.staticRegistry(), EntityType.PLAYER.registryKey()));
     }
 
     private boolean shouldCancelArmorRemoval(Player player, Click click) {

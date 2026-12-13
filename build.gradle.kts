@@ -16,8 +16,8 @@ java {
     withJavadocJar()
 }
 
-val minestomVersion = "26_3-20261007.224755-10"
-val mcVersion = "26.3"
+val minestomVersion = "2026.12.08a-26.4"
+val mcVersion = "26.4"
 val date = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyy.MM.dd"))
 version = "$date-$mcVersion"
 

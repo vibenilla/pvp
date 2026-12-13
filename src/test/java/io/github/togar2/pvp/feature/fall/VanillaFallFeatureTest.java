@@ -217,7 +217,8 @@ public final class VanillaFallFeatureTest {
             this.confirmTeleport(faller);
             var viewerConnection = env.createConnection();
             viewerConnection.connect(instance, new Pos(10.0, 40.0, 8.0));
-            var expectedSound = instance.getBlock(8, 39, 8).blockSoundType().fallSound().key();
+            var blockSoundSet = instance.getBlock(8, 39, 8).blockSoundSet();
+            var expectedSound = instance.registries().blockSoundSet().get(blockSoundSet).fallSound().key();
 
             var sounds = viewerConnection.trackIncoming(EntitySoundEffectPacket.class);
             this.move(faller, new Pos(8.0, 44.0, 8.0), false);
