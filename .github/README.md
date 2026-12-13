@@ -13,7 +13,7 @@ repositories {
 }
 
 dependencies {
-    implementation("rocks.minestom:pvp:2026.10.13-26.3")
+    implementation("rocks.minestom:pvp:2026.12.13-26.4")
 }
 ```
 
@@ -31,7 +31,7 @@ repositories {
 }
 
 dependencies {
-    implementation 'rocks.minestom:pvp:2026.10.13-26.3'
+    implementation 'rocks.minestom:pvp:2026.12.13-26.4'
 }
 ```
 
@@ -53,7 +53,7 @@ dependencies {
     <dependency>
         <groupId>rocks.minestom</groupId>
         <artifactId>pvp</artifactId>
-        <version>2026.10.13-26.3</version>
+        <version>2026.12.13-26.4</version>
     </dependency>
 </dependencies>
 ```
