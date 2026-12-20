@@ -61,7 +61,7 @@ dependencies {
 </details>
 
 ## What does this have over MinestomPvP?
-- 26.3 support
+- 26.4 support
 - Maces
 - Spears
 - Accurate crystal PVP
