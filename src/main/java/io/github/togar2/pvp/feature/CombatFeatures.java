@@ -25,6 +25,7 @@ import io.github.togar2.pvp.feature.food.VanillaExhaustionFeature;
 import io.github.togar2.pvp.feature.food.VanillaFoodFeature;
 import io.github.togar2.pvp.feature.food.VanillaRegenerationFeature;
 import io.github.togar2.pvp.feature.item.VanillaItemDamageFeature;
+import io.github.togar2.pvp.feature.item.VanillaItemDropFeature;
 import io.github.togar2.pvp.feature.knockback.FairKnockbackFeature;
 import io.github.togar2.pvp.feature.knockback.VanillaKnockbackFeature;
 import io.github.togar2.pvp.feature.potion.VanillaPotionFeature;
@@ -47,6 +48,8 @@ import java.util.List;
  * It is also possible to gain more control over which features are used, see {@link CombatFeatures#empty()}.
  */
 public class CombatFeatures {
+    public static final DefinedFeature<VanillaItemDropFeature> VANILLA_ITEM_DROP = VanillaItemDropFeature.DEFINED;
+
 	/**
 	 * @see VanillaArmorFeature
 	 */
