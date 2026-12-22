@@ -1,5 +1,7 @@
 package io.github.togar2.pvp.player;
 
+import io.github.togar2.pvp.feature.CombatRule;
+import io.github.togar2.pvp.feature.fall.VanillaFallFeature;
 import io.github.togar2.pvp.feature.state.VanillaPlayerStateFeature;
 import io.github.togar2.pvp.utils.BlockUtil;
 import io.github.togar2.pvp.utils.ChunkBlockGetter;
@@ -8,50 +10,201 @@ import io.github.togar2.pvp.utils.FluidUtil;
 import io.github.togar2.pvp.utils.FluidUtil.FluidHeights;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.collision.Aerodynamics;
 import io.github.togar2.pvp.collision.PhysicsResult;
-import net.minestom.server.collision.PhysicsUtils;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Player;
+import net.minestom.server.entity.MetadataDef;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.entity.EntityVelocityEvent;
 import net.minestom.server.instance.block.Block;
+import net.minestom.server.network.packet.server.SendablePacket;
+import net.minestom.server.network.packet.server.play.EntityMetaDataPacket;
 import net.minestom.server.network.player.GameProfile;
 import net.minestom.server.network.player.PlayerConnection;
 import net.minestom.server.potion.PotionEffect;
-import net.minestom.server.potion.TimedPotion;
 import net.minestom.server.sound.SoundEvent;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
+import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.function.Function;
 
 public class CombatPlayerImpl extends Player implements CombatPlayer {
-    private boolean velocityUpdate = false;
-    private boolean horizontalCollision = false;
-    private PhysicsResult previousPhysicsResult = null;
-    private Vec stuckSpeedMultiplier = Vec.ZERO;
+    private static final ThreadLocal<LinkedHashSet<CombatPlayerImpl>> PACKET_UPDATES = new ThreadLocal<>();
 
-    public CombatPlayerImpl(@NotNull PlayerConnection playerConnection, GameProfile profile) {
+    private long nextPositionUpdate;
+    private boolean positionPending;
+    private boolean processingPackets;
+    private boolean velocityUpdate;
+    private boolean horizontalCollision;
+    private @Nullable PhysicsResult previousPhysicsResult;
+    private Vec stuckSpeedMultiplier;
+
+    public CombatPlayerImpl(PlayerConnection playerConnection, GameProfile profile) {
         super(playerConnection, profile);
+        this.stuckSpeedMultiplier = Vec.ZERO;
     }
 
     @Override
-    public void setVelocity(@NotNull Vec velocity) {
+    public void update(long time) {
+        super.update(time);
+
+        if (this.isRemoved()) return;
+
+        if (this.onGround && this.isFlyingWithElytra()) super.refreshOnGround(true);
+
+        if (this.positionPending && !this.isDead() && (this.getAliveTicks() >= this.nextPositionUpdate
+                || CombatRule.POSITION_SYNC_EVERY_TICK.on(this))) {
+            var previous = this.previousPosition;
+            this.refreshPosition(this.position, false, true);
+            this.previousPosition = previous;
+        }
+    }
+
+    @Override
+    public boolean hasPredictableViewers() {
+        return !CombatRule.FAST_TRACKING.on(this) && super.hasPredictableViewers();
+    }
+
+    @Override
+    public void sendPacketToViewersAndSelf(SendablePacket packet) {
+        if (packet instanceof EntityMetaDataPacket metadata && metadata.entityId() == this.getEntityId()) {
+            this.nextPositionUpdate = 0L;
+            var index = MetadataDef.LivingEntity.LIVING_ENTITY_FLAGS.index();
+            var hand = metadata.entries().get(index);
+
+            if (hand != null && hand.value() instanceof Byte flags && (flags & 1) != 0 && CombatRule.SHIELD_RESYNC.on(this)) {
+                this.sendPacketToViewers(packet);
+                var remaining = new HashMap<>(metadata.entries());
+                remaining.remove(index);
+
+                if (!remaining.isEmpty()) this.sendPacket(new EntityMetaDataPacket(this.getEntityId(), remaining));
+
+                return;
+            }
+        }
+
+        super.sendPacketToViewersAndSelf(packet);
+    }
+
+    @Override
+    public void refreshPosition(Pos newPosition, boolean ignoreView, boolean sendPackets) {
+        if (this.isDead()) return;
+
+        if (sendPackets) {
+            var tick = this.getAliveTicks();
+            this.positionPending = this.processingPackets
+                    || tick < this.nextPositionUpdate && !CombatRule.POSITION_SYNC_EVERY_TICK.on(this);
+            sendPackets = !this.positionPending;
+
+            if (sendPackets) this.nextPositionUpdate = tick + 2L;
+        }
+
+        var destination = ignoreView ? this.position.withCoord(newPosition) : newPosition;
+
+        if (destination.equals(this.lastSyncedPosition) && !destination.equals(this.position)) {
+            this.previousPosition = this.position;
+            this.setPositionInternal(destination, ignoreView ? this.headRotation : destination.yaw());
+
+            if (!destination.samePoint(this.previousPosition)) this.refreshCoordinate(destination);
+
+            this.positionPending = false;
+            return;
+        }
+
+        super.refreshPosition(newPosition, ignoreView, sendPackets);
+    }
+
+    @Override
+    public void refreshOnGround(boolean onGround) {
+        if (this.isDead()) return;
+
+        this.onGround = onGround;
+
+        AcceptedMovement.finish(this);
+    }
+
+    void acceptFlags(AcceptedMovement movement) {
+        this.onGround = movement.grounded();
+        this.horizontalCollision = movement.horizontalCollision();
+    }
+
+    @Override
+    public void interpretPacketQueue() {
+        var outer = PACKET_UPDATES.get();
+        var affected = outer == null ? new LinkedHashSet<CombatPlayerImpl>() : outer;
+
+        if (outer == null) PACKET_UPDATES.set(affected);
+
+        var processing = this.processingPackets;
+        this.processingPackets = true;
+
+        try {
+            super.interpretPacketQueue();
+            this.finishPacketQueue();
+        } finally {
+            this.processingPackets = processing;
+
+            if (outer == null) {
+                PACKET_UPDATES.remove();
+
+                for (var target : affected) {
+                    if (!target.isRemoved()) target.sendImmediateVelocityUpdate();
+                }
+            }
+        }
+    }
+
+    private void finishPacketQueue() {
+        AcceptedMovement.finish(this);
+    }
+
+    @Override
+    public void setVelocity(Vec velocity) {
         var entityVelocityEvent = new EntityVelocityEvent(this, velocity);
         EventDispatcher.callCancellable(entityVelocityEvent, () -> {
             this.velocity = entityVelocityEvent.getVelocity();
             this.velocityUpdate = true;
+            this.nextPositionUpdate = 0L;
+            var affected = PACKET_UPDATES.get();
+
+            if (affected != null) affected.add(this);
         });
     }
 
     @Override
     public void setVelocityNoUpdate(Function<Vec, Vec> function) {
         this.velocity = function.apply(this.velocity);
+        this.nextPositionUpdate = 0L;
+    }
+
+    @Override
+    public void withoutVelocityUpdate(Runnable action) {
+        var pending = this.velocityUpdate;
+
+        try {
+            action.run();
+        } finally {
+            this.velocityUpdate = pending;
+        }
+    }
+
+    @Override
+    public void sendAttackKnockback(Vec beforeHit) {
+        if (!this.velocityUpdate) return;
+
+        this.velocityUpdate = false;
+
+        try {
+            this.sendPacket(this.getVelocityPacket());
+        } finally {
+            this.velocity = beforeHit;
+        }
     }
 
     @Override
@@ -70,38 +223,30 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     public boolean isOnGroundAfterTicks(int ticks) {
         if (this.vehicle != null) return false;
 
-        var ticksPerSecond = ServerFlag.SERVER_TICKS_PER_SECOND;
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
         var velocity = this.velocity.div(ticksPerSecond);
         var position = this.position;
 
         var knownMovement = this.getTag(VanillaPlayerStateFeature.KNOWN_MOVEMENT);
+
         if (knownMovement != null && knownMovement.lengthSquared() > velocity.lengthSquared()) velocity = knownMovement;
 
         var aerodynamics = this.getAerodynamics();
-        if (velocity.y() < 0 && this.hasEffect(PotionEffect.SLOW_FALLING))
-            aerodynamics = aerodynamics.withGravity(0.01);
-
-        var prevPhysicsResult = this.previousPhysicsResult;
+        var previousResult = this.previousPhysicsResult;
         var stuckSpeedMultiplier = this.stuckSpeedMultiplier;
+        var blockGetter = new ChunkBlockGetter(this.instance, this.currentChunk, Block.STONE);
+
         for (var tick = 0; tick < ticks; tick++) {
-            var blockGetter = new ChunkBlockGetter(this.instance, this.currentChunk, Block.STONE);
             var movementResult = this.simulateMovement(position, velocity, stuckSpeedMultiplier,
-                    aerodynamics, this.onGround, blockGetter, prevPhysicsResult);
+                    aerodynamics, tick == 0 && this.onGround, blockGetter, previousResult);
             var physicsResult = movementResult.physicsResult();
-            prevPhysicsResult = physicsResult;
+            previousResult = physicsResult;
             stuckSpeedMultiplier = movementResult.stuckSpeedMultiplier();
 
             if (physicsResult.isOnGround()) return true;
 
             velocity = physicsResult.newVelocity();
             position = physicsResult.newPosition();
-
-            var levitation = this.getEffect(PotionEffect.LEVITATION);
-            if (levitation != null) {
-                velocity = velocity.withY(
-                        ((0.05 * (double) (levitation.potion().amplifier() + 1) - (velocity.y())) * 0.2)
-                );
-            }
         }
 
         return false;
@@ -109,16 +254,15 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
 
     @Override
     protected void movementTick() {
+        this.sendImmediateVelocityUpdate();
         this.gravityTickCount = this.onGround ? 0 : this.gravityTickCount + 1;
         this.horizontalCollision = false;
+
         if (this.vehicle != null) return;
 
-        var ticksPerSecond = ServerFlag.SERVER_TICKS_PER_SECOND;
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
 
         var aerodynamics = this.getAerodynamics();
-        if (this.velocity.y() < 0 && this.hasEffect(PotionEffect.SLOW_FALLING))
-            aerodynamics = aerodynamics.withGravity(0.01);
-
         var blockGetter = new ChunkBlockGetter(this.instance, this.currentChunk, Block.STONE);
         var movementResult = this.simulateMovement(this.position, this.velocity.div(ticksPerSecond), this.stuckSpeedMultiplier,
                 aerodynamics, this.onGround, blockGetter, this.previousPhysicsResult);
@@ -127,6 +271,7 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
         this.stuckSpeedMultiplier = movementResult.stuckSpeedMultiplier();
 
         var finalChunk = this.instance.getChunkAt(physicsResult.newPosition());
+
         if (finalChunk == null || !finalChunk.isLoaded()) return;
 
         this.horizontalCollision = physicsResult.collisionX() || physicsResult.collisionZ();
@@ -135,15 +280,6 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
         this.velocity = physicsResult.newVelocity().mul(ticksPerSecond);
 
         this.handleFallFlyingCollision(physicsResult, oldHorizontalSpeed, newHorizontalSpeed);
-
-        var levitation = this.getEffect(PotionEffect.LEVITATION);
-        if (levitation != null) {
-            this.velocity = this.velocity.withY(
-                    ((0.05 * (double)
-                            (levitation.potion().amplifier() + 1)
-                            - (this.velocity.y() / ticksPerSecond)) * 0.2) * ticksPerSecond
-            );
-        }
 
         this.sendImmediateVelocityUpdate();
     }
@@ -155,14 +291,24 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
                                             Block.Getter blockGetter, @Nullable PhysicsResult previousPhysicsResult) {
         var fluidHeights = this.isFlying()
                 ? new FluidHeights(0.0, 0.0) : FluidUtil.getFluidHeights(blockGetter, position, this.boundingBox);
-        var gravity = this.hasNoGravity() ? 0.0 : aerodynamics.gravity();
+
+        if (velocity.x() * velocity.x() + velocity.z() * velocity.z() < 9.0E-6) velocity = new Vec(0.0, velocity.y(), 0.0);
+
+        if (Math.abs(velocity.y()) < 0.003) velocity = velocity.withY(0.0);
+
+        var gravity = this.hasNoGravity() ? 0.0 : this.getAttributeValue(Attribute.GRAVITY);
         var isFalling = velocity.y() <= 0.0;
+
+        if (gravity == Attribute.GRAVITY.defaultValue()) gravity = aerodynamics.gravity();
+
+        if (isFalling && this.hasEffect(PotionEffect.SLOW_FALLING)) gravity = Math.min(gravity, 0.01);
 
         var stuck = stuckSpeedMultiplier.lengthSquared() > 1.0E-7;
         var delta = stuck ? velocity.mul(stuckSpeedMultiplier) : velocity;
 
         var gliding = this.isFlyingWithElytra() && fluidHeights.water() <= 0.0 && fluidHeights.lava() <= 0.0
                 && !BlockUtil.isClimbable(blockGetter, position);
+
         if (gliding) delta = this.updateFallFlyingMovement(delta, gravity);
 
         var physicsResult = this.hasPhysics
@@ -184,8 +330,7 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
         } else if (gliding) {
             newVelocity = movedVelocity;
         } else {
-            newVelocity = PhysicsUtils.updateVelocity(newPosition, movedVelocity, blockGetter, aerodynamics,
-                    !newPosition.samePoint(position), this.isFlying(), onGround, this.hasNoGravity());
+            newVelocity = this.travelInAir(position, movedVelocity, velocity.y(), blockGetter, aerodynamics, onGround, gravity);
         }
 
         if (physicsResult == previousPhysicsResult && newVelocity.samePoint(physicsResult.newVelocity())
@@ -199,6 +344,33 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
                 physicsResult.collisionShapePositions(), physicsResult.hasCollision(), physicsResult.collisionFraction());
 
         return new MovementResult(newPhysicsResult, this.collectStuckSpeedMultiplier(blockGetter, newPosition));
+    }
+
+    private static float modifiedFriction(float friction, float modifier) {
+        return Math.clamp(1.0F - (1.0F - friction) * modifier, 0.0F, 1.0F);
+    }
+
+    private Vec travelInAir(Pos position, Vec movement, double originalVertical, Block.Getter blocks,
+                            Aerodynamics aerodynamics, boolean grounded, double gravity) {
+        var modifier = (float) this.getAttributeValue(Attribute.AIR_DRAG_MODIFIER);
+        var horizontal = modifiedFriction((float) aerodynamics.horizontalAirResistance(), modifier);
+
+        if (grounded && (movement.x() != 0.0 || movement.z() != 0.0)) {
+            var support = VanillaFallFeature.getOnPos(this, this.previousPosition, position, true, 0.500001F);
+            horizontal *= modifiedFriction((float) blocks.getBlock(support).friction(), (float) this.getAttributeValue(Attribute.FRICTION_MODIFIER));
+        }
+
+        var vertical = movement.y();
+        var levitation = this.getEffect(PotionEffect.LEVITATION);
+
+        if (this.isFlying()) {
+            vertical = originalVertical * 0.6;
+        } else {
+            vertical += levitation == null ? -gravity : (0.05 * (levitation.potion().amplifier() + 1) - vertical) * 0.2;
+            vertical *= modifiedFriction((float) aerodynamics.verticalAirResistance(), modifier);
+        }
+
+        return new Vec(movement.x() * horizontal, vertical, movement.z() * horizontal);
     }
 
     private Vec updateFallFlyingMovement(Vec movement, double gravity) {

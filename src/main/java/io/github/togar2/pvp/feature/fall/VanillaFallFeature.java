@@ -7,29 +7,32 @@ import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.config.PlayerInitReason;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
+import io.github.togar2.pvp.player.AcceptedMovement;
 import io.github.togar2.pvp.utils.BlockUtil;
 import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import io.github.togar2.pvp.utils.FluidUtil;
 import io.github.togar2.pvp.utils.RegistryTags;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
+import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Point;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.EquipmentSlot;
+import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.DamageType;
+import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.entity.EntityTickEvent;
-import net.minestom.server.event.player.PlayerMoveEvent;
+import net.minestom.server.event.player.PlayerStopFlyingWithElytraEvent;
 import net.minestom.server.event.player.PlayerStartFlyingWithElytraEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
-import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.play.ParticlePacket;
@@ -39,6 +42,7 @@ import net.minestom.server.registry.RegistryKey;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.tag.Tag;
 import net.minestom.server.utils.block.BlockIterator;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.concurrent.ThreadLocalRandom;
@@ -110,15 +114,40 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             this.tickCurrentImpulseContext(livingEntity);
         });
 
-        node.addListener(PlayerMoveEvent.class, event -> {
-            var player = event.getPlayer();
-            if (this.playerStateFeature.isClimbing(player)) player.setTag(FALL_DISTANCE, 0.0);
+        AcceptedMovement.listen(node, movement -> {
+            var player = movement.player();
 
-            this.handleFallDamage(
-                    player, player.getPosition(),
-                    event.getNewPosition(), event.isOnGround()
-            );
+            if (movement.subject() != player || player.getInstance() == null) return;
+
+            var climbing = this.playerStateFeature.isClimbing(player);
+
+            if (climbing) this.resetFallDistance(player);
+
+            this.handleFallDamage(player, movement.from(), movement.to(), movement.grounded());
+
+            if (movement.to().y() > movement.from().y()) this.resetFallDistance(player);
+
+            if (player.hasTag(CURRENT_IMPULSE_IMPACT_Y) && player.getInstance() != null
+                    && (movement.grounded() || climbing || player.isFlyingWithElytra()
+                    || player.getGameMode() == GameMode.SPECTATOR || player.getPlayerMeta().isInRiptideSpinAttack()
+                    || this.hasLandedInLiquid(player, movement.to()))) {
+                this.tryResetCurrentImpulseContext(player);
+            }
         });
+    }
+
+    private boolean hasLandedInLiquid(Player player, Pos position) {
+        if (player.getVelocity().y() >= 1.0E-5F * MinecraftServer.TICK_PER_SECOND) return false;
+
+        var fluids = FluidUtil.getFluidHeights(new ChunkBlockGetter(player.getInstance(), player.getChunk(), Block.AIR),
+                position, player.getBoundingBox());
+        return fluids.water() > 0.0 || fluids.lava() > 0.0;
+    }
+
+    private void tryResetCurrentImpulseContext(LivingEntity entity) {
+        var remaining = entity.getTag(CURRENT_IMPULSE_CONTEXT_RESET_GRACE_TIME);
+
+        if (remaining == null || remaining <= 0) this.resetCurrentImpulseContext(entity);
     }
 
     private boolean canGlide(Player player) {
@@ -173,6 +202,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
         if (!this.canContinueGliding(player)) {
             player.setFlyingWithElytra(false);
+            EventDispatcher.call(new PlayerStopFlyingWithElytraEvent(player));
             player.setTag(FALL_FLYING_TICKS, 0);
             return;
         }
@@ -210,6 +240,10 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
     }
 
     public void handleFallDamage(LivingEntity entity, Pos currPos, Pos newPos, boolean onGround) {
+        var instance = entity.getInstance();
+
+        if (instance == null) return;
+
         var dy = newPos.y() - currPos.y();
         var fallDistance = this.getFallDistance(entity);
 
@@ -218,22 +252,12 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             entity.setTag(FALL_DISTANCE, fallDistance);
         }
 
-        if (FluidUtil.isTouchingWater(entity, newPos)) {
-            entity.setTag(FALL_DISTANCE, 0.0);
-            return;
-        }
-
         if (this.isStuckInBlock(entity, newPos)) {
             entity.setTag(FALL_DISTANCE, 0.0);
-            if (entity instanceof Player && entity.getTag(CURRENT_IMPULSE_CONTEXT_RESET_GRACE_TIME) <= 0) {
-                this.resetCurrentImpulseContext(entity);
-            }
-            return;
-        }
 
-        if (this.isTouchingLava(entity, newPos)) {
-            fallDistance *= 0.5;
-            entity.setTag(FALL_DISTANCE, fallDistance);
+            if (entity instanceof Player) this.tryResetCurrentImpulseContext(entity);
+
+            return;
         }
 
         if ((entity instanceof Player player && player.isFlying())
@@ -244,7 +268,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
         }
 
         if (entity.isFlyingWithElytra()
-                && entity.getVelocity().y() > -0.5 * ServerFlag.SERVER_TICKS_PER_SECOND
+                && entity.getVelocity().y() > -0.5 * MinecraftServer.TICK_PER_SECOND
                 && fallDistance > 1.0) {
             fallDistance = 1.0;
             entity.setTag(FALL_DISTANCE, fallDistance);
@@ -252,8 +276,20 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
         if (dy < 0.0) {
             fallDistance -= dy;
-            entity.setTag(FALL_DISTANCE, fallDistance);
         }
+
+        if (fallDistance > 0.0) {
+            var blocks = new ChunkBlockGetter(instance, entity.getChunk(), Block.AIR);
+            var fluids = FluidUtil.getFluidHeights(blocks, newPos, entity.getBoundingBox());
+
+            if (fluids.water() > 0.0) {
+                fallDistance = 0.0;
+            } else if (fluids.lava() > 0.0) {
+                fallDistance *= 0.5;
+            }
+        }
+
+        entity.setTag(FALL_DISTANCE, fallDistance);
 
         if (!onGround) {
             return;
@@ -264,12 +300,11 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             return;
         }
 
-        var landingPos = this.getLandingPos(entity, newPos);
-        var block = entity.getInstance().getBlock(landingPos);
+        var landingPos = getOnPos(entity, currPos, newPos, true, 0.2F);
+        var block = instance.getBlock(landingPos);
         var adjustedFallDistance = this.adjustFallDistance(block, fallDistance);
         var damageModifier = this.getDamageModifier(entity, block);
         var damageType = this.getDamageType(block);
-        var effectiveFallDistance = this.getEffectiveFallDistance(entity, adjustedFallDistance, newPos);
 
         if (entity.hasTag(EXTRA_FALL_PARTICLES) && entity.getTag(EXTRA_FALL_PARTICLES) && fallDistance > 0.0) {
             var position = landingPos.asVec().apply(Vec.Operator.FLOOR).add(0.5, 1, 0.5);
@@ -285,34 +320,23 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             entity.removeTag(EXTRA_FALL_PARTICLES);
         }
 
-        if (block.compare(Block.POWDER_SNOW) && fallDistance >= 4.0) {
-            this.playPowderSnowFallSound(entity, fallDistance);
+        this.sendLandingParticles(entity, newPos, landingPos, block, fallDistance);
+        entity.setTag(FALL_DISTANCE, 0.0);
+
+        if (block.compare(Block.POWDER_SNOW)) {
+            if (fallDistance >= 4.0) this.playFallSound(entity, fallDistance >= 7.0);
+
+            return;
         }
 
         if (block.compare(Block.HONEY_BLOCK)) {
             this.playHoneyBlockSlideEffects(entity);
         }
 
-        var safeFallDistance = entity.getAttributeValue(Attribute.SAFE_FALL_DISTANCE);
-        if (effectiveFallDistance > safeFallDistance) {
-            if (!block.air()) {
-                var damageDistance = Math.floor(effectiveFallDistance + 1.0E-6 - safeFallDistance);
-                var particleMultiplier = Math.min(0.2 + damageDistance / 15.0, 2.5);
-                var particleCount = (int) (150 * particleMultiplier);
+        if (entity instanceof Player player && player.isAllowFlying()) return;
 
-                entity.sendPacketToViewersAndSelf(new ParticlePacket(
-                        Particle.BLOCK.withBlock(block), false,
-                        false,
-                        newPos.x(), newPos.y(), newPos.z(),
-                        0, 0, 0,
-                        0.15F, particleCount
-                ));
-            }
-        }
+        var effectiveFallDistance = this.getEffectiveFallDistance(entity, adjustedFallDistance, newPos);
 
-        entity.setTag(FALL_DISTANCE, 0.0);
-
-        if (entity instanceof Player player && player.getGameMode().invulnerable()) return;
         if (this.isFallDamageImmune(entity)) return;
 
         this.propagateFallDamageToPassengers(entity, effectiveFallDistance, damageModifier, damageType);
@@ -321,14 +345,34 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
         if (damage > 0) {
             this.resetCurrentImpulseContext(entity);
             this.playFallSound(entity, damage);
-            var damaged = entity.damage(damageType, damage);
+            this.playBlockFallSound(entity, instance.getBlock(newPos.sub(0.0, 0.2F, 0.0)));
+            entity.damage(damageType, damage);
 
-            if (damaged) {
-                this.playBlockFallSound(entity, block);
-
-                if (block.compare(Block.HONEY_BLOCK)) this.playHoneyBlockFallSound(entity);
-            }
+            if (block.compare(Block.HONEY_BLOCK)) this.playBlockFallSound(entity, block);
         }
+    }
+
+    private void sendLandingParticles(LivingEntity entity, Pos position, Point support, Block block, double distance) {
+        var power = Math.floor(distance + 1.0E-6 - entity.getAttributeValue(Attribute.SAFE_FALL_DISTANCE));
+
+        if (power <= 0.0 || block.air()) return;
+
+        var x = position.x();
+        var z = position.z();
+
+        if (position.blockX() != support.blockX() || position.blockZ() != support.blockZ()) {
+            var centerX = support.blockX() + 0.5;
+            var centerZ = support.blockZ() + 0.5;
+            var offsetX = x - centerX;
+            var offsetZ = z - centerZ;
+            var extent = Math.max(Math.abs(offsetX), Math.abs(offsetZ));
+            x = centerX + offsetX / extent * 0.5;
+            z = centerZ + offsetZ / extent * 0.5;
+        }
+
+        var count = (int) (150.0 * Math.min(0.2F + power / 15.0, 2.5));
+        entity.sendPacketToViewersAndSelf(new ParticlePacket(Particle.BLOCK.withBlock(block), false, false,
+                x, position.y(), z, 0.0F, 0.0F, 0.0F, 0.15F, count));
     }
 
     private boolean shouldResetFallDistanceAlongMovement(LivingEntity entity, Pos currentPosition, Pos newPosition, double fallDistance) {
@@ -360,7 +404,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
     private void propagateFallDamageToPassengers(LivingEntity entity, double fallDistance, double damageModifier, RegistryKey<DamageType> damageType) {
         for (var passenger : entity.getPassengers()) {
-            if (passenger instanceof Player player && player.getGameMode().invulnerable()) {
+            if (passenger instanceof Player player && player.isAllowFlying()) {
                 continue;
             }
 
@@ -368,54 +412,58 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
                 continue;
             }
 
-            this.propagateFallDamageToPassengers(livingPassenger, fallDistance, damageModifier, damageType);
+            var position = livingPassenger.getPosition();
+            var distance = this.getEffectiveFallDistance(livingPassenger, fallDistance, position);
 
-            var damage = this.getFallDamage(livingPassenger, fallDistance, damageModifier);
+            if (this.isFallDamageImmune(livingPassenger)) continue;
+
+            this.propagateFallDamageToPassengers(livingPassenger, distance, damageModifier, damageType);
+
+            var damage = this.getFallDamage(livingPassenger, distance, damageModifier);
 
             if (damage <= 0) {
                 continue;
             }
 
+            this.resetCurrentImpulseContext(livingPassenger);
             this.playFallSound(livingPassenger, damage);
+            this.playBlockFallSound(livingPassenger, livingPassenger.getInstance().getBlock(position.sub(0.0, 0.2F, 0.0)));
             livingPassenger.damage(damageType, damage);
         }
     }
 
     public void playFallSound(LivingEntity entity, int damage) {
-        var bigFall = damage > 4;
-
-        entity.getViewersAsAudience().playSound(Sound.sound(
-                bigFall ?
-                        SoundEvent.ENTITY_PLAYER_BIG_FALL :
-                        SoundEvent.ENTITY_PLAYER_SMALL_FALL,
-                entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                1.0F, 1.0F
-        ), entity);
+        this.playFallSound(entity, damage > 4);
     }
 
-    private void playPowderSnowFallSound(LivingEntity entity, double fallDistance) {
-        var bigFall = fallDistance >= 7.0;
+    private void playFallSound(LivingEntity entity, boolean bigFall) {
+        if (entity.isSilent()) return;
+
+        var sound = entity instanceof Player
+                ? bigFall ? SoundEvent.ENTITY_PLAYER_BIG_FALL : SoundEvent.ENTITY_PLAYER_SMALL_FALL
+                : bigFall ? SoundEvent.ENTITY_GENERIC_BIG_FALL : SoundEvent.ENTITY_GENERIC_SMALL_FALL;
 
         entity.getViewersAsAudience().playSound(Sound.sound(
-                bigFall ?
-                        SoundEvent.ENTITY_PLAYER_BIG_FALL :
-                        SoundEvent.ENTITY_PLAYER_SMALL_FALL,
+                sound,
                 entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
                 1.0F, 1.0F
         ), entity);
     }
 
     private void playHoneyBlockSlideEffects(LivingEntity entity) {
-        entity.getViewersAsAudience().playSound(Sound.sound(
-                SoundEvent.BLOCK_HONEY_BLOCK_SLIDE,
-                entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                1.0F, 1.0F
-        ), entity);
+        if (!entity.isSilent()) {
+            entity.getViewersAsAudience().playSound(Sound.sound(
+                    SoundEvent.BLOCK_HONEY_BLOCK_SLIDE,
+                    entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
+                    1.0F, 1.0F
+            ), entity);
+        }
+
         entity.triggerStatus((byte) 54);
     }
 
     private void playBlockFallSound(LivingEntity entity, Block block) {
-        if (block.air()) return;
+        if (block.air() || entity.isSilent()) return;
 
         var blockSoundSet = block.blockSoundSet();
         if (blockSoundSet == null) return;
@@ -433,14 +481,6 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
                 fallSound,
                 entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
                 soundType.volume() * 0.5F, soundType.pitch() * 0.75F
-        ), entity);
-    }
-
-    private void playHoneyBlockFallSound(LivingEntity entity) {
-        entity.getViewersAsAudience().playSound(Sound.sound(
-                SoundEvent.BLOCK_HONEY_BLOCK_FALL,
-                entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                0.5F, 0.75F
         ), entity);
     }
 
@@ -545,10 +585,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             return effectiveFallDistance;
         }
 
-        var graceTime = entity.hasTag(CURRENT_IMPULSE_CONTEXT_RESET_GRACE_TIME) ? entity.getTag(CURRENT_IMPULSE_CONTEXT_RESET_GRACE_TIME) : 0;
-        if (graceTime <= 0) {
-            this.resetCurrentImpulseContext(entity);
-        }
+        this.tryResetCurrentImpulseContext(entity);
 
         return effectiveFallDistance;
     }
@@ -559,22 +596,64 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
     }
 
     protected Point getLandingPos(LivingEntity livingEntity, Pos position) {
-        var offset = position.add(0, -0.2, 0);
-        var instance = livingEntity.getInstance();
+        return getOnPos(livingEntity, livingEntity.getPreviousPosition(), position, true, 0.2F);
+    }
 
-        if (instance == null) return offset;
-        if (!instance.getBlock(offset).air()) return offset;
+    public static Point getOnPos(LivingEntity entity, Pos previous, Pos position, boolean grounded, float offset) {
+        var below = new Vec(position.blockX(), Math.floor(position.y() - offset), position.blockZ());
+        var instance = entity.getInstance();
 
-        var offsetDown = offset.add(0, -1, 0);
-        var block = instance.getBlock(offsetDown);
+        if (!grounded || instance == null) return below;
 
-        if (RegistryTags.contains(RegistryTags.FENCES, block)
-                || RegistryTags.contains(RegistryTags.WALLS, block)
-                || RegistryTags.contains(RegistryTags.FENCE_GATES, block)) {
-            return offsetDown;
+        var blocks = new ChunkBlockGetter(instance, entity.getChunk(), Block.AIR);
+        var bounds = entity.getBoundingBox();
+        var feet = new BoundingBox(bounds.width(), 1.0E-6, bounds.depth(),
+                new Vec(bounds.minX(), bounds.minY() - 1.0E-6, bounds.minZ()));
+        var support = nearestSupport(blocks, feet, position, position);
+
+        if (support == null && (previous.x() != position.x() || previous.z() != position.z())) {
+            support = nearestSupport(blocks, feet, previous.withY(position.y()), position);
         }
 
-        return offset;
+        if (support == null) return below;
+        if (offset <= 1.0E-5F) return support;
+
+        var block = blocks.getBlock(support);
+
+        if (offset <= 0.5F && RegistryTags.contains(RegistryTags.FENCES, block)
+                || RegistryTags.contains(RegistryTags.WALLS, block)
+                || RegistryTags.contains(RegistryTags.FENCE_GATES, block)) {
+            return support;
+        }
+
+        return support.withY(below.y());
+    }
+
+    private static @Nullable Vec nearestSupport(Block.Getter blocks, BoundingBox feet, Pos origin, Pos position) {
+        var minimum = origin.add(feet.relativeStart()).sub(1.0);
+        var maximum = origin.add(feet.relativeEnd()).add(1.0);
+        var distance = Double.POSITIVE_INFINITY;
+        Vec closest = null;
+
+        for (var y = minimum.blockY(); y <= maximum.blockY(); y++) {
+            for (var z = minimum.blockZ(); z <= maximum.blockZ(); z++) {
+                for (var x = minimum.blockX(); x <= maximum.blockX(); x++) {
+                    var block = blocks.getBlock(x, y, z);
+
+                    if (block.air() || !block.collisionShape().intersectBox(origin.sub(x, y, z), feet)) continue;
+
+                    var candidate = new Vec(x, y, z);
+                    var squared = position.distanceSquared(candidate.add(0.5));
+
+                    if (squared <= distance) {
+                        distance = squared;
+                        closest = candidate;
+                    }
+                }
+            }
+        }
+
+        return closest;
     }
 
     private double adjustFallDistance(Block block, double fallDistance) {
@@ -617,10 +696,6 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
                 && "tip".equals(block.getProperty("thickness"));
     }
 
-    private boolean isTouchingLava(LivingEntity entity, Pos position) {
-        return this.isTouchingBlock(entity, position, Block.LAVA);
-    }
-
     private boolean isStuckInBlock(LivingEntity entity, Pos position) {
         var instance = entity.getInstance();
 
@@ -642,11 +717,4 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
                 || "true".equals(block.getProperty("waterlogged"));
     }
 
-    private boolean isTouchingBlock(LivingEntity entity, Pos position, Block block) {
-        var instance = entity.getInstance();
-
-        if (instance == null) return false;
-
-        return instance.getBlock(position).compare(block);
-    }
 }

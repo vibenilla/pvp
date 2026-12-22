@@ -8,11 +8,25 @@ import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.block.Block;
+import net.minestom.server.instance.block.BlockFace;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class FluidUtil {
+    public static boolean isEyeInWater(Block.Getter blocks, Pos position, double eyeHeight) {
+        var eye = position.add(0.0, eyeHeight, 0.0);
+        var block = blocks.getBlock(eye);
+
+        if (!isWater(block)) return false;
+
+        var above = blocks.getBlock(eye.blockX(), eye.blockY() + 1, eye.blockZ());
+        var source = !block.compare(Block.WATER) || "0".equals(block.getProperty("level"));
+
+        return isWater(above) || source && above.collisionShape().isFaceFull(BlockFace.BOTTOM)
+                || eye.y() <= eye.blockY() + (float) getOwnHeight(block);
+    }
+
 	public static boolean isWater(Block block) {
 		return block.compare(Block.WATER)
 				|| block.compare(Block.BUBBLE_COLUMN)
