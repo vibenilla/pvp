@@ -15,6 +15,7 @@ import net.minestom.server.instance.Instance;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.item.component.BlocksAttacks;
+import net.minestom.server.network.packet.server.play.DamageEventPacket;
 import net.minestom.server.network.packet.server.play.SoundEffectPacket;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.testing.Env;
@@ -109,7 +110,7 @@ public final class VanillaDamageFeatureTest {
     }
 
     @Test
-    public void damageEmitsOneHurtSound(Env env) {
+    public void onlyObserversReceiveTheExplicitPlayerHurtSound(Env env) {
         var node = this.addDamageFeature();
 
         try {
@@ -117,12 +118,19 @@ public final class VanillaDamageFeatureTest {
             var connection = env.createConnection();
             var target = connection.connect(instance, new Pos(0.0, 40.0, 0.0));
             var attacker = this.createEntity(instance, new Pos(0.0, 40.0, 1.0));
-            var sounds = connection.trackIncoming(SoundEffectPacket.class);
+            var observer = env.createConnection();
+            observer.connect(instance, new Pos(2.0, 40.0, 0.0));
+            var damageEvents = connection.trackIncoming(DamageEventPacket.class);
+            var targetSounds = connection.trackIncoming(SoundEffectPacket.class);
+            var observerSounds = observer.trackIncoming(SoundEffectPacket.class);
 
             assertTrue(target.damage(this.createDamage(attacker, 1.0F)));
-            assertEquals(1, sounds.collect().stream()
-                    .filter(packet -> packet.soundEvent() == SoundEvent.ENTITY_PLAYER_HURT)
-                    .count());
+            damageEvents.assertSingle(packet -> assertEquals(target.getEntityId(), packet.targetEntityId()));
+            assertTrue(targetSounds.collect().stream().noneMatch(packet -> packet.soundEvent() == SoundEvent.ENTITY_PLAYER_HURT));
+            observerSounds.assertSingle(packet -> {
+                assertEquals(SoundEvent.ENTITY_PLAYER_HURT, packet.soundEvent());
+                assertEquals(1.0F, packet.pitch());
+            });
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
         }
