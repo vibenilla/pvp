@@ -1,21 +1,17 @@
 package io.github.togar2.pvp.feature.knockback;
 
-import io.github.togar2.pvp.events.EntityKnockbackEvent;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.BlockUtil;
 import io.github.togar2.pvp.utils.FluidUtil;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.collision.Aerodynamics;
-import net.minestom.server.coordinate.Vec;
-import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.block.Block;
-import org.jetbrains.annotations.Nullable;
 
 /**
  * Extension of {@link VanillaKnockbackFeature} which tries to make the playing field more even for players with high latency.
@@ -50,46 +46,18 @@ public class FairKnockbackFeature extends VanillaKnockbackFeature {
     }
 
     @Override
-    protected boolean applyKnockback(LivingEntity target, Entity attacker, @Nullable Entity source,
-                                     EntityKnockbackEvent.KnockbackType type, double extraKnockback,
-                                     double dx, double dz, boolean legacy) {
-        if (!(target instanceof Player player) || player.getLatency() < PING_OFFSET)
-            return super.applyKnockback(target, attacker, source, type, extraKnockback, dx, dz, legacy);
-
-        var values = this.prepareKnockback(target, attacker, source, type, extraKnockback, dx, dz, legacy);
-        if (values == null) return false;
-
-        var velocity = target.getVelocity();
-        if (legacy && type == EntityKnockbackEvent.KnockbackType.ATTACK) {
-            target.setVelocity(velocity.add(
-                    -values.horizontalModifier().x(),
-                    values.vertical(),
-                    -values.horizontalModifier().z()
-            ));
-        } else {
-
-            var latencyTicks = getLatencyTicks(player.getLatency());
-            double vertical;
-            if (this.isOnGroundClientSide(player, latencyTicks)) {
-                vertical = Math.min(values.verticalLimit(), velocity.y() / 2 + values.vertical());
-            } else if (this.compensateFallKnockback) {
-                vertical = getCompensatedVerticalVelocity(player.getAerodynamics(), velocity.y(), latencyTicks);
-            } else {
-                vertical = velocity.y();
-            }
-
-            target.setVelocity(new Vec(
-                    velocity.x() / 2 - values.horizontalModifier().x(),
-                    vertical,
-                    velocity.z() / 2 - values.horizontalModifier().z()
-            ));
+    protected double verticalVelocity(LivingEntity target, double velocity, KnockbackValues values) {
+        if (!(target instanceof Player player) || player.getLatency() < PING_OFFSET) {
+            return super.verticalVelocity(target, velocity, values);
         }
 
-        if (values.animationType() == EntityKnockbackEvent.AnimationType.DIRECTIONAL) {
-            this.sendDirectionalEvent(player, dx, dz);
+        var ticks = getLatencyTicks(player.getLatency());
+
+        if (this.isOnGroundClientSide(player, ticks)) {
+            return Math.min(values.verticalLimit(), velocity / 2.0 + values.vertical());
         }
 
-        return true;
+        return this.compensateFallKnockback ? getCompensatedVerticalVelocity(player.getAerodynamics(), velocity, ticks) : velocity;
     }
 
     protected boolean isOnGroundClientSide(Player player, int latencyTicks) {
@@ -143,7 +111,7 @@ public class FairKnockbackFeature extends VanillaKnockbackFeature {
     }
 
     protected static double getCompensatedVerticalVelocity(Aerodynamics aerodynamics, double velocity, int ticks) {
-        var gravity = aerodynamics.gravity() * ServerFlag.SERVER_TICKS_PER_SECOND;
+        var gravity = aerodynamics.gravity() * MinecraftServer.TICK_PER_SECOND;
 
         for (var index = 0; index < ticks; index++) {
             velocity -= gravity;
@@ -154,6 +122,6 @@ public class FairKnockbackFeature extends VanillaKnockbackFeature {
     }
 
     private static int getLatencyTicks(int latencyMillis) {
-        return Math.ceilDiv(latencyMillis * ServerFlag.SERVER_TICKS_PER_SECOND, 1000) + 2;
+        return Math.ceilDiv(latencyMillis * MinecraftServer.TICK_PER_SECOND, 1000) + 2;
     }
 }

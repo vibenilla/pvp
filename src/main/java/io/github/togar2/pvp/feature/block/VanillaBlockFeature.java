@@ -2,33 +2,34 @@ package io.github.togar2.pvp.feature.block;
 
 import java.util.concurrent.ThreadLocalRandom;
 
-import io.github.togar2.pvp.damage.DamageTypeInfo;
 import io.github.togar2.pvp.events.DamageBlockEvent;
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.cooldown.ItemCooldownFeature;
+import io.github.togar2.pvp.feature.damage.VanillaDamageFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
+import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
+import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.CombatVersion;
+import io.github.togar2.pvp.utils.RegistryTags;
+import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.minestom.server.MinecraftServer;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.property.ServerProperties;
 import net.minestom.server.component.DataComponents;
-import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
-import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.PlayerHand;
-import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.metadata.LivingEntityMeta;
 import net.minestom.server.entity.metadata.projectile.AbstractArrowMeta;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.item.component.BlocksAttacks;
-import net.minestom.server.sound.SoundEvent;
 import org.jspecify.annotations.Nullable;
 
 /**
@@ -70,8 +71,6 @@ public class VanillaBlockFeature implements BlockFeature {
 
     @Override
     public boolean isDamageBlocked(LivingEntity entity, Damage damage) {
-        if (damage.getAmount() <= 0) return false;
-
         if (this.isPiercing(damage)) return false;
         if (!(entity.getEntityMeta() instanceof LivingEntityMeta meta) || !meta.isHandActive()) return false;
 
@@ -82,13 +81,27 @@ public class VanillaBlockFeature implements BlockFeature {
         if (this.isBypassedBy(blocksAttacks, damage)) return false;
 
         if (entity instanceof Player blockingPlayer) {
-            var blockDelayTicks = Math.round(blocksAttacks.blockDelaySeconds() * ServerFlag.SERVER_TICKS_PER_SECOND);
+            var blockDelayTicks = Math.round(blocksAttacks.blockDelaySeconds() * ServerProperties.SERVER_TICKS_PER_SECOND.get());
+
+            if (blockDelayTicks > 0 && CombatRule.SHIELD_DELAY_COMPENSATION.on(blockingPlayer)) {
+                var remaining = blocksAttacks.blockDelaySeconds() * 1000.0 - blockingPlayer.getLatency() * 0.5;
+                blockDelayTicks = Math.clamp(Math.round(remaining / MinecraftServer.TICK_MS), 1, blockDelayTicks);
+            }
+
             if (blockingPlayer.getCurrentItemUseTime() < blockDelayTicks) return false;
         }
 
-        if (this.version.legacy()) return true;
+        if (this.version.legacy()) return damage.getAmount() > 0.0F;
 
-        return this.resolveBlockedDamage(blocksAttacks, damage, damage.getAmount(), this.getBlockingAngle(entity, damage)) > 0.0F;
+        var amount = damage.getAmount();
+
+        if (amount <= 0.0F) {
+            if (!VanillaDamageFeature.knocksBackWithoutDamage(damage)) return false;
+
+            amount = 1.0F;
+        }
+
+        return this.resolveBlockedDamage(blocksAttacks, damage, amount, this.getBlockingAngle(entity, damage)) > 0.0F;
     }
 
     private boolean isBypassedBy(BlocksAttacks blocksAttacks, Damage damage) {
@@ -102,7 +115,7 @@ public class VanillaBlockFeature implements BlockFeature {
         var blocked = 0.0F;
 
         for (var reduction : blocksAttacks.damageReductions()) {
-            if (blockingAngle > Math.toRadians(reduction.horizontalBlockingAngle())) continue;
+            if (blockingAngle > (float) (Math.PI / 180.0) * reduction.horizontalBlockingAngle()) continue;
 
             var typeFilter = reduction.type();
 
@@ -125,31 +138,31 @@ public class VanillaBlockFeature implements BlockFeature {
 
     @Override
     public boolean applyBlock(LivingEntity entity, Damage damage) {
-        var amount = damage.getAmount();
+        var amount = Math.max(0.0F, damage.getAmount());
         var hand = ((LivingEntityMeta) entity.getEntityMeta()).getActiveHand();
         var blockingStack = entity.getItemInHand(hand);
         var blocksAttacks = blockingStack.get(DataComponents.BLOCKS_ATTACKS);
 
-        float resultingDamage;
-        float blockedDamage;
+        var blockedDamage = amount;
+
         if (this.version.legacy()) {
-            resultingDamage = Math.max(0, (amount + 1) * 0.5F);
-            blockedDamage = amount - resultingDamage;
+            blockedDamage -= Math.max(0.0F, (amount + 1.0F) * 0.5F);
         } else if (blocksAttacks != null) {
             var blockingAngle = this.getBlockingAngle(entity, damage);
             blockedDamage = this.resolveBlockedDamage(blocksAttacks, damage, amount, blockingAngle);
-            resultingDamage = amount - blockedDamage;
-        } else {
-            resultingDamage = 0;
-            blockedDamage = amount;
         }
 
-        var damageBlockEvent = new DamageBlockEvent(entity, amount, resultingDamage, false);
+        var damageBlockEvent = new DamageBlockEvent(entity, amount, amount - blockedDamage, false);
         EventDispatcher.call(damageBlockEvent);
-        if (damageBlockEvent.isCancelled()) return false;
-        damage.setAmount(damageBlockEvent.getResultingDamage());
 
-        var shieldDamage = this.computeShieldItemDamage(blocksAttacks, blockedDamage);
+        if (damageBlockEvent.isCancelled()) return false;
+
+        damage.setAmount(damageBlockEvent.getResultingDamage());
+        blockedDamage = Math.max(0.0F, amount - damage.getAmount());
+
+        var fullyBlocked = damage.getAmount() <= 0.0F;
+        var shieldDamage = entity instanceof Player ? this.computeShieldItemDamage(blocksAttacks, blockedDamage) : 0;
+
         if (shieldDamage > 0) {
             this.itemDamageFeature.damageEquipment(
                     entity,
@@ -159,63 +172,81 @@ public class VanillaBlockFeature implements BlockFeature {
             );
 
             if (entity.getItemInHand(hand).isAir()) {
-                ((LivingEntityMeta) entity.getEntityMeta()).setHandActive(false);
+                entity.refreshActiveHand(false, hand == PlayerHand.OFF, false);
+
+                if (entity instanceof Player player) player.clearItemUse();
             }
         }
 
-        if (blocksAttacks != null && blocksAttacks.blockSound() != null && blockedDamage > 0) {
-            entity.getViewersAsAudience().playSound(Sound.sound(
+        var registry = MinecraftServer.getDamageTypeRegistry();
+        var projectiles = registry.getTag(Key.key("minecraft:is_projectile"));
+
+        if (blockedDamage > 0.0F && !RegistryTags.contains(projectiles, damage.getType())
+                && damage.getSource() instanceof LivingEntity attacker) {
+            this.takeShieldHit(entity, attacker, entity.getItemInHand(hand).get(DataComponents.BLOCKS_ATTACKS),
+                fullyBlocked, damageBlockEvent.knockbackAttacker());
+        }
+
+        var bypassesCooldown = registry.getTag(Key.key("minecraft:bypasses_cooldown"));
+        var canPlaySound = !VanillaDamageFeature.isInHurtWindow(entity)
+            || RegistryTags.contains(bypassesCooldown, damage.getType());
+
+        if (blocksAttacks != null && blocksAttacks.blockSound() != null && canPlaySound
+                && !(fullyBlocked && CombatRule.SHIELD_STUNNING.on(entity))) {
+            ViewUtil.viewersAndSelf(entity).playSound(Sound.sound(
                     blocksAttacks.blockSound(),
                     entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
                     1.0F, 0.8F + ThreadLocalRandom.current().nextFloat() * 0.4F
             ), entity);
         }
 
-        var info = DamageTypeInfo.of(damage.getType());
-        if (!info.projectile() && damage.getAttacker() instanceof LivingEntity attacker)
-            this.takeShieldHit(entity, attacker, blocksAttacks, damageBlockEvent.knockbackAttacker());
-
-        return resultingDamage == 0;
+        return fullyBlocked;
     }
 
     private double getBlockingAngle(LivingEntity entity, Damage damage) {
-        if (damage.getSource() == null) return Math.PI;
+        var origin = damage.getSourcePosition();
 
-        var attackerPos = damage.getSource().getPosition();
-        var entityPos = entity.getPosition();
-        var yaw = Math.toRadians(entityPos.yaw());
+        if (origin == null) {
+            var source = damage.getSource();
+
+            if (source == null) return (float) Math.PI;
+
+            origin = source.getPosition();
+        }
+
+        var position = entity.getPosition();
+        var yaw = Math.toRadians(position.yaw());
         var entityRotation = new Vec(-Math.sin(yaw), 0.0, Math.cos(yaw));
-        var attackerDirection = attackerPos.asVec().sub(entityPos.asVec()).withY(0).normalize();
-        var dotProduct = Math.clamp(attackerDirection.dot(entityRotation), -1.0, 1.0);
+        var direction = origin.asVec().sub(position.asVec()).withY(0.0);
+
+        if (direction.lengthSquared() < 1.0E-8) return Math.PI / 2.0;
+
+        var dotProduct = Math.clamp(direction.normalize().dot(entityRotation), -1.0, 1.0);
 
         return Math.acos(dotProduct);
     }
 
-    protected void takeShieldHit(LivingEntity entity, LivingEntity attacker, @Nullable BlocksAttacks blocksAttacks, boolean applyKnockback) {
-        var entityPos = entity.getPosition();
-        var attackerPos = attacker.getPosition();
-
-        var blockerStrength = (float) (BLOCK_KNOCKBACK * (1.0 - entity.getAttributeValue(Attribute.KNOCKBACK_RESISTANCE)));
-        entity.takeKnockback(blockerStrength,
-                entityPos.x() - attackerPos.x(),
-                entityPos.z() - attackerPos.z()
-        );
-
-        if (applyKnockback) {
-            attacker.takeKnockback(BLOCK_KNOCKBACK,
-                    entityPos.x() - attackerPos.x(),
-                    entityPos.z() - attackerPos.z()
-            );
+    protected void takeShieldHit(LivingEntity entity, LivingEntity attacker, @Nullable BlocksAttacks blocksAttacks,
+                                 boolean fullyBlocked, boolean applyKnockback) {
+        if (!fullyBlocked) {
+            CombatPlayer.withoutVelocityUpdate(entity, () -> this.applyShieldKnockback(entity, attacker));
         }
 
-        if (!(entity instanceof Player player)) {
+        if (applyKnockback) {
+            this.applyShieldKnockback(attacker, entity);
+        }
+
+        if (!(entity instanceof Player player) || blocksAttacks == null) {
             return;
         }
 
-        var weapon = attacker.getItemInMainHand().get(DataComponents.WEAPON);
+        if (attacker.getEntityMeta() instanceof LivingEntityMeta meta && meta.isHandActive() && meta.getActiveHand() == PlayerHand.OFF) return;
+
+        var weapon = VanillaTridentFeature.attackWeapon(attacker).get(DataComponents.WEAPON);
+
         if (weapon != null && weapon.disableBlockingForSeconds() > 0.0F) {
-            var disableScale = blocksAttacks == null ? 1.0F : blocksAttacks.disableCooldownScale();
-            var cooldownTicks = Math.round(weapon.disableBlockingForSeconds() * disableScale * ServerFlag.SERVER_TICKS_PER_SECOND);
+            var disableScale = blocksAttacks.disableCooldownScale();
+            var cooldownTicks = Math.round(weapon.disableBlockingForSeconds() * disableScale * ServerProperties.SERVER_TICKS_PER_SECOND.get());
 
             if (cooldownTicks > 0) {
                 this.disableShield(player, blocksAttacks, cooldownTicks);
@@ -223,19 +254,34 @@ public class VanillaBlockFeature implements BlockFeature {
         }
     }
 
+    private void applyShieldKnockback(LivingEntity target, LivingEntity other) {
+        var x = target.getPosition().x() - other.getPosition().x();
+        var z = target.getPosition().z() - other.getPosition().z();
+        var random = ThreadLocalRandom.current();
+
+        while (x * x + z * z < 1.0E-5F) {
+            x = (random.nextDouble() - random.nextDouble()) * 0.01;
+            z = (random.nextDouble() - random.nextDouble()) * 0.01;
+        }
+
+        target.takeKnockback(BLOCK_KNOCKBACK, x, z);
+    }
+
     protected void disableShield(Player player, @Nullable BlocksAttacks blocksAttacks, int cooldownTicks) {
         var hand = player.getPlayerMeta().getActiveHand();
         this.itemCooldownFeature.setCooldown(player, player.getItemInHand(hand), cooldownTicks);
+        player.refreshActiveHand(false, hand == PlayerHand.OFF, false);
+        player.clearItemUse();
 
         if (blocksAttacks != null && blocksAttacks.disableSound() != null) {
-            player.getViewersAsAudience().playSound(Sound.sound(
+            ViewUtil.viewersAndSelf(player).playSound(Sound.sound(
                     blocksAttacks.disableSound(), Sound.Source.PLAYER,
                     0.8F, 0.8F + ThreadLocalRandom.current().nextFloat() * 0.4F
             ), player);
         }
 
-        player.triggerStatus((byte) 9);
-
-        player.refreshActiveHand(false, hand == PlayerHand.OFF, false);
+        if (CombatRule.SHIELD_RESYNC.on(player) || CombatRule.SHIELD_STUNNING.on(player)) {
+            player.triggerStatus((byte) 9);
+        }
     }
 }

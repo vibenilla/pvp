@@ -1,6 +1,6 @@
 package io.github.togar2.pvp.feature.knockback;
 
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 
 /**
  * Class which contains settings for knockback.
@@ -16,12 +16,12 @@ public record KnockbackSettings(double horizontal, double vertical,
 
 	public KnockbackSettings(double horizontal, double vertical, double verticalLimit,
 	                         double extraHorizontal, double extraVertical) {
-		double tps = ServerFlag.SERVER_TICKS_PER_SECOND;
-		this.horizontal = horizontal * tps;
-		this.vertical = vertical * tps;
-		this.verticalLimit = verticalLimit * tps;
-		this.extraHorizontal = extraHorizontal * tps;
-		this.extraVertical = extraVertical * tps;
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
+        this.horizontal = horizontal * ticksPerSecond;
+        this.vertical = vertical * ticksPerSecond;
+        this.verticalLimit = verticalLimit * ticksPerSecond;
+        this.extraHorizontal = extraHorizontal * ticksPerSecond;
+        this.extraVertical = extraVertical * ticksPerSecond;
 	}
 
 	public static Builder builder() {

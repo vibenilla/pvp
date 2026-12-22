@@ -1,6 +1,7 @@
 package io.github.togar2.pvp.feature.knockback;
 
 import io.github.togar2.pvp.feature.CombatFeature;
+import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.damage.Damage;
 
@@ -32,6 +33,10 @@ public interface KnockbackFeature extends CombatFeature {
     }
 
     boolean applyAttackKnockback(LivingEntity attacker, LivingEntity target, double knockback);
+
+    default boolean applyAttackKnockback(LivingEntity attacker, Entity target, double knockback) {
+        return target instanceof LivingEntity living && this.applyAttackKnockback(attacker, living, knockback);
+    }
 
     boolean applySweepingKnockback(LivingEntity attacker, LivingEntity target);
 }

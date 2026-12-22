@@ -15,6 +15,7 @@ import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.instance.EntityTracker;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.item.ItemStack;
+import net.minestom.server.tag.Tag;
 import net.minestom.server.utils.time.TimeUnit;
 import org.jspecify.annotations.Nullable;
 
@@ -24,6 +25,8 @@ import java.util.List;
 import java.util.Objects;
 
 public class EntityUtil {
+    private static final Tag<Float> ABSORPTION = Tag.Float("pvp:absorption").defaultValue(0.0F);
+
     public static List<Entity> intersecting(Instance instance, BoundingBox bounds, @Nullable Entity excluded) {
         var result = new ArrayList<Entity>();
         var tracker = instance.getEntityTracker();
@@ -61,6 +64,18 @@ public class EntityUtil {
         return position.x() + box.maxX() > bounds.minX() && position.x() + box.minX() < bounds.maxX()
                 && bottom + box.maxY() > bounds.minY() && bottom + box.minY() < bounds.maxY()
                 && position.z() + box.maxZ() > bounds.minZ() && position.z() + box.minZ() < bounds.maxZ();
+    }
+
+    public static float getAbsorption(LivingEntity entity) {
+        return entity instanceof Player player ? player.getAdditionalHearts() : entity.getTag(ABSORPTION);
+    }
+
+    public static void setAbsorption(LivingEntity entity, float amount) {
+        if (entity instanceof Player player) {
+            player.setAdditionalHearts(amount);
+        } else {
+            entity.setTag(ABSORPTION, amount);
+        }
     }
 
 	public static void spawnItemAtLocation(Entity entity, ItemStack itemStack, double up) {

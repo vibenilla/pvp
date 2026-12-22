@@ -1,8 +1,10 @@
 package io.github.togar2.pvp.feature.damage;
 
 import io.github.togar2.pvp.damage.DamageTypeInfo;
+import io.github.togar2.pvp.entity.projectile.AbstractArrow;
 import io.github.togar2.pvp.events.EntityPreDeathEvent;
 import io.github.togar2.pvp.events.FinalDamageEvent;
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.armor.ArmorFeature;
@@ -13,33 +15,42 @@ import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
+import io.github.togar2.pvp.feature.knockback.VehicleKnockback;
+import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
 import io.github.togar2.pvp.feature.provider.DifficultyProvider;
 import io.github.togar2.pvp.feature.totem.TotemFeature;
 import io.github.togar2.pvp.feature.tracking.TrackingFeature;
+import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.CombatVersion;
 import io.github.togar2.pvp.utils.EntityUtil;
 import io.github.togar2.pvp.utils.RegistryTags;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
 import net.minestom.server.MinecraftServer;
-import net.minestom.server.entity.Entity;
+import net.minestom.server.component.DataComponents;
+import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.damage.DamageType;
+import net.minestom.server.entity.metadata.item.SnowballMeta;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.entity.EntityDamageEvent;
+import net.minestom.server.event.entity.EntityDeathEvent;
+import net.minestom.server.event.entity.EntityDespawnEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
+import net.minestom.server.item.Material;
 import net.minestom.server.item.enchant.Enchantment;
 import net.minestom.server.network.packet.server.play.DamageEventPacket;
 import net.minestom.server.network.packet.server.play.SoundEffectPacket;
 import net.minestom.server.potion.PotionEffect;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.tag.Tag;
+import net.minestom.server.timer.TaskSchedule;
 
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -57,6 +68,9 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
     public static final Tag<Long> NEW_DAMAGE_TIME = Tag.Long("newDamageTime");
     public static final Tag<Float> LAST_DAMAGE_AMOUNT = Tag.Float("lastDamageAmount");
+    private static final Tag<Boolean> HURT_MARKED = Tag.Transient("pvp:hurtMarked");
+    private static final Tag<Object> LIFE = Tag.Transient("pvp:deferredDamageLife");
+    private static final Tag<DeferredHit> DELIVERY = Tag.Transient("pvp:deferredDamage");
 
     private final FeatureConfiguration configuration;
 
@@ -77,6 +91,39 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         this.configuration = configuration;
     }
 
+    public static boolean markedHurt(LivingEntity entity) {
+        return !Boolean.FALSE.equals(entity.getTag(HURT_MARKED));
+    }
+
+    public static boolean isInHurtWindow(LivingEntity entity) {
+        var deadline = entity.getTag(NEW_DAMAGE_TIME);
+        return deadline != null && entity.getAliveTicks() < deadline;
+    }
+
+    public static boolean isDeferredDelivery(Damage damage) {
+        return damage.hasTag(DELIVERY);
+    }
+
+    public static boolean knocksBackWithoutDamage(Damage damage) {
+        var source = damage.getSource();
+        var weapons = Material.staticRegistry().getTag(Key.key("minecraft:knocks_back_players_even_with_zero_damage"));
+
+        if (source instanceof LivingEntity living) {
+            return RegistryTags.contains(weapons, VanillaTridentFeature.attackWeapon(living).material());
+        }
+
+        if (source instanceof AbstractArrow arrow) {
+            return RegistryTags.contains(weapons, arrow.getWeaponItem().material());
+        }
+
+        if (source != null && source.getEntityMeta() instanceof SnowballMeta snowball) {
+            var item = snowball.getItem();
+            return RegistryTags.contains(weapons, item.isAir() ? Material.SNOWBALL : item.material());
+        }
+
+        return false;
+    }
+
     @Override
     public void initDependencies() {
         this.difficultyProvider = this.configuration.get(FeatureType.DIFFICULTY);
@@ -94,9 +141,15 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
     @Override
     public void init(EventNode<EntityInstanceEvent> node) {
         node.addListener(EntityDamageEvent.class, this::handleDamage);
+        node.addListener(EntityDeathEvent.class, event -> event.getEntity().removeTag(LIFE));
+        node.addListener(EntityDespawnEvent.class, event -> event.getEntity().removeTag(LIFE));
     }
 
     protected void handleDamage(EntityDamageEvent event) {
+        if (event.isCancelled()) {
+            return;
+        }
+
         var shouldAnimate = event.shouldAnimate();
 
         event.setAnimation(false);
@@ -110,7 +163,17 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         var damageType = MinecraftServer.getDamageTypeRegistry().get(damage.getType());
         assert damageType != null;
 
+        var pending = damage.getTag(DELIVERY);
+
+        if (pending != null) {
+            this.finishDamage(event, damageType, pending.playSounds(), pending.sentPacket(), null, null, pending.healthDamage());
+            return;
+        }
+
+        entity.setTag(HURT_MARKED, false);
+
         var typeInfo = DamageTypeInfo.of(damage.getType());
+
         if (entity instanceof Player player
                 && player.isInvulnerable()
                 && !this.bypassesInvulnerability(damageType)) {
@@ -123,45 +186,53 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
             return;
         }
 
-        if (event.getEntity() instanceof Player player && typeInfo.shouldScaleWithDifficulty(damage)) {
-            damage.setAmount(this.scaleWithDifficulty(player, damage.getAmount()));
+        if (entity instanceof Player player) {
+            var scalesWithDifficulty = typeInfo.shouldScaleWithDifficulty(damage);
 
-            if (damage.getAmount() == 0.0F) {
+            if (scalesWithDifficulty) {
+                damage.setAmount(this.scaleWithDifficulty(player, damage.getAmount()));
+            }
+
+            if (damage.getAmount() == 0.0F && (this.version.modern() ? !knocksBackWithoutDamage(damage) : scalesWithDifficulty)) {
                 event.setCancelled(true);
                 return;
             }
         }
 
-        if (typeInfo.fire() && entity.hasEffect(PotionEffect.FIRE_RESISTANCE)) {
-            event.setCancelled(true);
-            return;
-        }
-        if (typeInfo.fire() && entity.getEntityType().fireImmune()) {
+        if (typeInfo.fire() && (entity.hasEffect(PotionEffect.FIRE_RESISTANCE) || entity.getEntityType().fireImmune())) {
             event.setCancelled(true);
             return;
         }
 
-        var fullyBlocked = false;
-        if (this.blockFeature.isDamageBlocked(entity, damage)) {
-            fullyBlocked = this.blockFeature.applyBlock(entity, damage);
-        }
+        var incoming = Math.max(0.0F, damage.getAmount());
+        damage.setAmount(incoming);
+        var fullyBlocked = this.blockFeature.isDamageBlocked(entity, damage) && this.blockFeature.applyBlock(entity, damage);
+        var blocked = fullyBlocked || damage.getAmount() < incoming;
 
         var amount = damage.getAmount();
+
         if (typeInfo.freeze() && RegistryTags.contains(RegistryTags.FREEZE_HURTS_EXTRA_TYPES, entity.getEntityType())) {
             amount *= 5.0F;
         }
 
-        if (entity instanceof Player && typeInfo.damagesHelmet() && !entity.getEquipment(EquipmentSlot.HELMET).isAir()) {
-            this.itemDamageFeature.damageArmor(entity, damageType, amount, EquipmentSlot.HELMET);
+        if (typeInfo.damagesHelmet() && !entity.getEquipment(EquipmentSlot.HELMET).isAir()) {
+            if (entity instanceof Player) {
+                this.itemDamageFeature.damageArmor(entity, damageType, amount, EquipmentSlot.HELMET);
+            }
+
             amount *= 0.75F;
+        }
+
+        if (!Float.isFinite(amount)) {
+            amount = Float.MAX_VALUE;
         }
 
         var amountBeforeProcessing = amount;
 
         var hurtSoundAndAnimation = true;
-        var newDamageTime = entity.hasTag(NEW_DAMAGE_TIME) ? entity.getTag(NEW_DAMAGE_TIME) : -10000;
-        if (entity.getAliveTicks() - newDamageTime < 0) {
-            var lastDamage = entity.hasTag(LAST_DAMAGE_AMOUNT) ? entity.getTag(LAST_DAMAGE_AMOUNT) : 0;
+
+        if (isInHurtWindow(entity) && !this.hasDamageTag(damage, "bypasses_cooldown")) {
+            var lastDamage = entity.hasTag(LAST_DAMAGE_AMOUNT) ? entity.getTag(LAST_DAMAGE_AMOUNT) : 0.0F;
 
             if (amount <= lastDamage) {
                 event.setCancelled(true);
@@ -185,133 +256,208 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         damage.setAmount(amount);
         var finalDamageEvent = new FinalDamageEvent(entity, damage, 10, shouldAnimate);
         EventDispatcher.call(finalDamageEvent);
-        amount = damage.getAmount();
 
         if (finalDamageEvent.isCancelled()) {
             event.setCancelled(true);
             return;
         }
 
-        var register = this.version.legacy() || amount > 0;
-        if (register && entity instanceof Player player)
-            this.trackingFeature.recordDamage(player, attacker, damage);
-
-        if (amountBeforeProcessing != 0 && entity instanceof Player player)
-            this.exhaustionFeature.addDamageExhaustion(player, damageType);
+        if (fullyBlocked && CombatRule.SHIELD_STUNNING.on(entity)) {
+            event.setCancelled(true);
+            return;
+        }
 
         entity.setTag(LAST_DAMAGE_AMOUNT, amountBeforeProcessing);
 
         var velocityBeforeKnockback = entity.getVelocity();
-        var appliedKnockback = false;
+        var sendDamage = hurtSoundAndAnimation && !blocked && finalDamageEvent.shouldAnimate();
+        var markHurt = hurtSoundAndAnimation && !fullyBlocked && !this.hasDamageTag(damage, "no_impact");
+        var knockback = hurtSoundAndAnimation && !fullyBlocked && !this.hasDamageTag(damage, "no_knockback");
 
         if (hurtSoundAndAnimation) {
             entity.setTag(NEW_DAMAGE_TIME, entity.getAliveTicks() + finalDamageEvent.getInvulnerabilityTicks());
 
-            if (!fullyBlocked && finalDamageEvent.shouldAnimate()) {
+            if (sendDamage) {
                 entity.sendPacketToViewersAndSelf(new DamageEventPacket(
                         entity.getEntityId(),
                         damage.getType(),
                         damage.getAttacker() == null ? null : damage.getAttacker().getEntityId(),
                         damage.getSource() == null ? null : damage.getSource().getEntityId(),
-                        null
+                        damage.getSourcePosition()
                 ));
             }
 
-            if (!this.isNoKnockbackDamage(damage)) {
-                appliedKnockback = true;
-
-                if (attacker != null && !typeInfo.explosive()) {
-                    this.knockbackFeature.applyDamageKnockback(damage, entity, fullyBlocked);
-                } else {
-                    entity.setVelocity(entity.getVelocity());
-                }
+            if (knockback && !markHurt) {
+                CombatPlayer.withoutVelocityUpdate(entity, () -> this.knockbackFeature.applyDamageKnockback(damage, entity, blocked));
+            } else if (knockback) {
+                this.knockbackFeature.applyDamageKnockback(damage, entity, blocked);
+            } else if (markHurt) {
+                VehicleKnockback.setVelocity(entity, entity.getVelocity());
             }
         }
 
+        entity.setTag(HURT_MARKED, markHurt);
+
         if (fullyBlocked) {
-            if (hurtSoundAndAnimation) this.playHurtSound(entity, sound);
+            if (hurtSoundAndAnimation) {
+                this.playDamageSounds(entity, damage, sound, false, false);
+            }
+
             event.setCancelled(true);
             return;
         }
 
-        var death = false;
-        var totalHealth = entity.getHealth() +
-                (entity instanceof Player player ? player.getAdditionalHearts() : 0);
-        if (totalHealth - amount <= 0) {
-            var totem = this.totemFeature.tryProtect(entity, damageType);
+        var healthDamage = Math.max(0.0F, damage.getAmount() - EntityUtil.getAbsorption(entity));
 
-            if (totem) {
-                event.setCancelled(true);
-            } else {
-                death = true;
-                if (hurtSoundAndAnimation) {
-                    sound = entity instanceof Player ? SoundEvent.ENTITY_PLAYER_DEATH : SoundEvent.ENTITY_GENERIC_DEATH;
-                }
-            }
-        } else if (hurtSoundAndAnimation) {
-            if (entity instanceof Player && sound == SoundEvent.ENTITY_PLAYER_HURT) {
-                var effects = damageType.effects();
-                if (effects != null) sound = switch (effects) {
-                    case "drowning" -> SoundEvent.ENTITY_PLAYER_HURT_DROWN;
-                    case "burning" -> SoundEvent.ENTITY_PLAYER_HURT_ON_FIRE;
-                    case "poking" -> SoundEvent.ENTITY_PLAYER_HURT_SWEET_BERRY_BUSH;
-                    case "freezing" -> SoundEvent.ENTITY_PLAYER_HURT_FREEZE;
-                    default -> sound;
-                };
-            }
+        if (entity instanceof Player player && healthDamage >= player.getHealth()
+                && this.deferLethalHit(player, damage, damageType, healthDamage, hurtSoundAndAnimation, sendDamage)) {
+            damage.setAmount(0.0F);
+            return;
         }
 
-        if (hurtSoundAndAnimation) {
-            this.playHurtSound(entity, sound);
-
-            if (damage.getType().equals(DamageType.THORNS)) {
-                entity.sendPacketToViewersAndSelf(new SoundEffectPacket(
-                        SoundEvent.ENCHANT_THORNS_HIT,
-                        entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                        entity.getPosition(),
-                        1.0F, 1.0F, ThreadLocalRandom.current().nextLong()
-                ));
-            }
-        }
-
-        damage.setAmount(amount);
-
-        if (death && !event.isCancelled()) {
-            var entityPreDeathEvent = new EntityPreDeathEvent(entity, damage);
-            EventDispatcher.call(entityPreDeathEvent);
-            if ((entityPreDeathEvent.isCancelled() || entityPreDeathEvent.isCancelDeath()) && appliedKnockback) {
-                entity.setVelocity(velocityBeforeKnockback);
-            }
-
-            if (entityPreDeathEvent.isCancelled()) event.setCancelled(true);
-            if (entityPreDeathEvent.isCancelDeath()) {
-                amount = 0;
-                event.setCancelled(true);
-            }
-        }
-
-        damage.setAmount(amount);
-
-        if (register) EntityUtil.setLastDamage(entity, damage);
-
+        this.finishDamage(event, damageType, hurtSoundAndAnimation, sendDamage, sound,
+                knockback ? velocityBeforeKnockback : null, healthDamage);
     }
 
-    private void playHurtSound(LivingEntity entity, @Nullable SoundEvent sound) {
-        if (sound == null) return;
+    private boolean deferLethalHit(Player player, Damage damage, DamageType type, float healthDamage, boolean playSounds, boolean sentPacket) {
+        if (!CombatRule.ANTI_GHOST.on(player) || this.totemFeature == TotemFeature.NO_OP || damage.getAmount() > 500.0F
+                || this.bypassesInvulnerability(type) || player.getItemInMainHand().has(DataComponents.DEATH_PROTECTION)
+                || player.getItemInOffHand().has(DataComponents.DEATH_PROTECTION)) {
+            return false;
+        }
+
+        var delay = Math.min(5, CombatRule.latencyTicks(player));
+
+        if (delay <= 0) {
+            return false;
+        }
+
+        if (!player.hasTag(LIFE)) {
+            player.setTag(LIFE, new Object());
+        }
+
+        var life = player.getTag(LIFE);
+        var instance = player.getInstance();
+        var delivery = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), 0.0F);
+        player.scheduler().scheduleTask(() -> {
+            if (player.getTag(LIFE) != life || !player.isOnline() || player.isRemoved() || player.isDead()
+                    || player.getInstance() != instance) {
+                return;
+            }
+
+            var amount = player.getHealth() + player.getAdditionalHearts();
+            delivery.setAmount(amount - player.getAdditionalHearts() < player.getHealth() ? Math.nextUp(amount) : amount);
+            delivery.setTag(DELIVERY, new DeferredHit(healthDamage, playSounds, sentPacket));
+
+            try {
+                player.damage(delivery);
+            } finally {
+                delivery.removeTag(DELIVERY);
+            }
+        }, TaskSchedule.tick(delay), TaskSchedule.stop());
+        return true;
+    }
+
+    private void finishDamage(EntityDamageEvent event, DamageType damageType, boolean playSounds, boolean sentPacket,
+                              @Nullable SoundEvent sound, @Nullable Vec previousVelocity, float recordedDamage) {
+        var entity = event.getEntity();
+        var damage = event.getDamage();
+        var absorption = EntityUtil.getAbsorption(entity);
+        var healthDamage = Math.max(0.0F, damage.getAmount() - absorption);
+        var lethal = healthDamage >= entity.getHealth();
+
+        if (lethal && this.totemFeature.tryProtect(entity, damageType)) {
+            this.recordDamage(entity, damage, damageType, recordedDamage);
+            damage.setAmount(0.0F);
+            return;
+        }
+
+        if (lethal) {
+            var amount = damage.getAmount();
+            var preDeath = new EntityPreDeathEvent(entity, damage);
+            EventDispatcher.call(preDeath);
+            damage.setAmount(amount);
+
+            if (preDeath.isCancelled() || preDeath.isCancelDeath()) {
+                if (previousVelocity != null) {
+                    VehicleKnockback.setVelocity(entity, previousVelocity);
+                }
+
+                if (preDeath.isCancelDeath()) {
+                    damage.setAmount(0.0F);
+                }
+
+                event.setCancelled(preDeath.isCancelled());
+                return;
+            }
+
+            sound = entity instanceof Player ? SoundEvent.ENTITY_PLAYER_DEATH : SoundEvent.ENTITY_GENERIC_DEATH;
+        } else if (entity instanceof Player && sound == SoundEvent.ENTITY_PLAYER_HURT && damageType.effects() != null) {
+            sound = switch (damageType.effects()) {
+                case "drowning" -> SoundEvent.ENTITY_PLAYER_HURT_DROWN;
+                case "burning" -> SoundEvent.ENTITY_PLAYER_HURT_ON_FIRE;
+                case "poking" -> SoundEvent.ENTITY_PLAYER_HURT_SWEET_BERRY_BUSH;
+                case "freezing" -> SoundEvent.ENTITY_PLAYER_HURT_FREEZE;
+                default -> sound;
+            };
+        }
+
+        this.recordDamage(entity, damage, damageType, recordedDamage);
+
+        if (!(entity instanceof Player)) {
+            EntityUtil.setAbsorption(entity, Math.max(0.0F, absorption - damage.getAmount()));
+            damage.setAmount(healthDamage);
+        }
+
+        if (playSounds) {
+            this.playDamageSounds(entity, damage, sound, sentPacket, lethal);
+        }
+    }
+
+    private void recordDamage(LivingEntity entity, Damage damage, DamageType type, float healthDamage) {
+        if (!(entity instanceof Player player)) {
+            return;
+        }
+
+        if (healthDamage > 0.0F) {
+            this.exhaustionFeature.addDamageExhaustion(player, type);
+        }
+
+        if (healthDamage > 0.0F || this.version.legacy()) {
+            var snapshot = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), healthDamage);
+            this.trackingFeature.recordDamage(player, damage.getAttacker(), snapshot);
+        }
+    }
+
+    private void playDamageSounds(LivingEntity entity, Damage damage, @Nullable SoundEvent sound, boolean sentPacket, boolean lethal) {
+        if (entity.isSilent()) {
+            return;
+        }
 
         var random = ThreadLocalRandom.current();
-        var pitch = (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F;
-        entity.sendPacketToViewersAndSelf(new SoundEffectPacket(
-                sound, entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                entity.getPosition(),
-                1.0F, pitch, random.nextLong()
-        ));
+        var source = entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE;
+
+        if (sound != null && (lethal || !this.hasDamageTag(damage, "no_hurt_sound"))) {
+            var pitch = entity instanceof Player ? 1.0F : (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F;
+            var packet = new SoundEffectPacket(sound, source, entity.getPosition(), 1.0F, pitch, random.nextLong());
+
+            if (sentPacket && entity instanceof Player) {
+                entity.sendPacketToViewers(packet);
+            } else {
+                entity.sendPacketToViewersAndSelf(packet);
+            }
+        }
+
+        if (damage.getType().equals(DamageType.THORNS)) {
+            entity.sendPacketToViewersAndSelf(new SoundEffectPacket(SoundEvent.ENCHANT_THORNS_HIT, source,
+                    entity.getPosition(), 1.0F, 1.0F, random.nextLong()));
+        }
     }
 
-    private boolean isNoKnockbackDamage(Damage damage) {
-        var noKnockback = MinecraftServer.process().damageType().getTag(Key.key("minecraft:no_knockback"));
+    private boolean hasDamageTag(Damage damage, String name) {
+        var tag = MinecraftServer.process().damageType().getTag(Key.key("minecraft", name));
 
-        return noKnockback != null && noKnockback.contains(damage.getType());
+        return tag != null && tag.contains(damage.getType());
     }
 
     private boolean isImmuneToDamageFromEnchantments(LivingEntity entity, Damage damage, DamageType damageType) {
@@ -339,4 +485,6 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         };
     }
 
+    private record DeferredHit(float healthDamage, boolean playSounds, boolean sentPacket) {
+    }
 }
