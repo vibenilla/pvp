@@ -8,6 +8,7 @@ import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.config.PlayerInitReason;
 import io.github.togar2.pvp.feature.fall.FallFeature;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
+import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.text.Component;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.Player;
@@ -17,7 +18,7 @@ import net.minestom.server.event.player.PlayerDeathEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
 import net.minestom.server.tag.Tag;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Vanilla implementation of {@link TrackingFeature}
@@ -30,6 +31,7 @@ public class VanillaDeathMessageFeature implements TrackingFeature, RegistrableF
     );
 
     public static final Tag<CombatManager> COMBAT_MANAGER = Tag.Transient("combatManager");
+    public static final Tag<Audience> DEATH_MESSAGE_AUDIENCE = Tag.Transient("pvp:death_message_audience");
 
     private final FeatureConfiguration configuration;
 
@@ -59,9 +61,23 @@ public class VanillaDeathMessageFeature implements TrackingFeature, RegistrableF
         node.addListener(PlayerTickEvent.class, event -> event.getPlayer().getTag(COMBAT_MANAGER).tick());
 
         node.addListener(PlayerDeathEvent.class, event -> {
-            var message = this.getDeathMessage(event.getPlayer());
-            event.setChatMessage(message);
-            event.setDeathText(message);
+            var player = event.getPlayer();
+            var message = this.getDeathMessage(player);
+
+            if (event.getDeathText() != null) event.setDeathText(message);
+            if (event.getChatMessage() == null) return;
+
+            var audience = player.getTag(DEATH_MESSAGE_AUDIENCE);
+            var instance = player.getInstance();
+
+            if (audience == null && instance != null) audience = instance.getTag(DEATH_MESSAGE_AUDIENCE);
+
+            if (audience == null || message == null) {
+                event.setChatMessage(message);
+            } else {
+                event.setChatMessage(null);
+                audience.sendMessage(message);
+            }
         });
     }
 

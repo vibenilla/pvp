@@ -160,7 +160,7 @@ public class CombatManager {
 
     private Component getAttackDeathMessage(@NotNull Damage damage) {
         if (damage.getType() == DamageType.BAD_RESPAWN_POINT) {
-            return Component.translatable("death.attack.badRespawnPoint.message", this.player.getName(), BAD_RESPAWN_POINT_MESSAGE);
+            return Component.translatable("death.attack.badRespawnPoint.message", this.getEntityName(), BAD_RESPAWN_POINT_MESSAGE);
         }
 
         var damageType = MinecraftServer.getDamageTypeRegistry().get(damage.getType());
