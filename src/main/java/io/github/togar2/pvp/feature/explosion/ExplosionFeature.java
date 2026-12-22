@@ -6,8 +6,7 @@ import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.instance.ExplosionSupplier;
 import net.minestom.server.instance.Instance;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Combat feature which handles explosions. Contains a method to prime an explosive at a certain place.
@@ -17,40 +16,32 @@ import org.jetbrains.annotations.Nullable;
  * See {@link ExplosionFeature#getExplosionSupplier()}.
  */
 public interface ExplosionFeature extends CombatFeature {
-	ExplosionFeature NO_OP = new ExplosionFeature() {
-		@Override
-		public @Nullable ExplosionSupplier getExplosionSupplier() {
-			return null;
-		}
+    ExplosionFeature NO_OP = new ExplosionFeature() {
+        @Override
+        public @Nullable ExplosionSupplier getExplosionSupplier() {
+            return null;
+        }
 
-		@Override
-		public void primeExplosive(Instance instance, Point blockPosition, @NotNull IgnitionCause cause, int fuse) {}
-	};
+        @Override
+        public void primeExplosive(Instance instance, Point blockPosition, IgnitionCause cause, int fuse) {}
+    };
 
-	@Nullable ExplosionSupplier getExplosionSupplier();
+    @Nullable ExplosionSupplier getExplosionSupplier();
 
-	void primeExplosive(Instance instance, Point blockPosition, @NotNull IgnitionCause cause, int fuse);
+    void primeExplosive(Instance instance, Point blockPosition, IgnitionCause cause, int fuse);
 
-	sealed interface IgnitionCause {
-		@Nullable Entity causingEntity();
+    sealed interface IgnitionCause {
+        @Nullable Entity causingEntity();
 
-		/**
-		 * Ignition cause when a player directly ignites an explosive.
-		 *
-		 * @param player the player which ignited the explosive
-		 */
-		record ByPlayer(Player player) implements IgnitionCause {
-			@Override
-			public @Nullable Player causingEntity() {
-				return this.player;
-			}
-		}
+        record ByPlayer(Player player) implements IgnitionCause {
+            @Override
+            public Player causingEntity() {
+                return this.player;
+            }
+        }
 
-		/**
-		 * Ignition cause when an explosion causes another explosive to ignite.
-		 *
-		 * @param causingEntity the entity which caused the original explosion
-		 */
-		record Explosion(Entity causingEntity) implements IgnitionCause {}
-	}
+        record Projectile(@Nullable Entity causingEntity) implements IgnitionCause {}
+
+        record Explosion(@Nullable Entity causingEntity) implements IgnitionCause {}
+    }
 }

@@ -14,7 +14,6 @@ import net.minestom.server.event.entity.EntitySpawnEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.sound.SoundEvent;
-import org.jetbrains.annotations.NotNull;
 
 /**
  * Vanilla implementation of {@link ExplosionFeature}
@@ -22,7 +21,7 @@ import org.jetbrains.annotations.NotNull;
  * Provides an explosion supplier which can be registered to an instance,
  * see {@link VanillaExplosionFeature#getExplosionSupplier()}.
  */
-public class VanillaExplosionFeature implements ExplosionFeature, RegistrableFeature {
+public final class VanillaExplosionFeature implements ExplosionFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaExplosionFeature> DEFINED = new DefinedFeature<>(
             FeatureType.EXPLOSION, VanillaExplosionFeature::new,
             FeatureType.ENCHANTMENT, FeatureType.FALL
@@ -60,7 +59,11 @@ public class VanillaExplosionFeature implements ExplosionFeature, RegistrableFea
     }
 
     @Override
-    public void primeExplosive(Instance instance, Point blockPosition, @NotNull IgnitionCause cause, int fuse) {
+    public void primeExplosive(Instance instance, Point blockPosition, IgnitionCause cause, int fuse) {
+        this.tryPrimeExplosive(instance, blockPosition, cause, fuse);
+    }
+
+    public boolean tryPrimeExplosive(Instance instance, Point blockPosition, IgnitionCause cause, int fuse) {
         this.installExplosionSupplier(instance);
 
         var event = new ExplosivePrimeEvent(instance, blockPosition, cause, fuse);
@@ -68,10 +71,13 @@ public class VanillaExplosionFeature implements ExplosionFeature, RegistrableFea
             var entity = new TntEntity(cause.causingEntity());
             entity.setFuse(event.getFuse());
             entity.setInstance(instance, blockPosition.add(0.5, 0, 0.5));
-            entity.getViewersAsAudience().playSound(Sound.sound(
-                    SoundEvent.ENTITY_TNT_PRIMED, Sound.Source.BLOCK,
-                    1.0F, 1.0F
-            ), entity);
+
+            if (!(cause instanceof IgnitionCause.Explosion)) {
+                instance.playSoundExcept(null, Sound.sound(SoundEvent.ENTITY_TNT_PRIMED, Sound.Source.BLOCK,
+                    1.0F, 1.0F), blockPosition.add(0.5, 0.0, 0.5));
+            }
         });
+
+        return !event.isCancelled();
     }
 }

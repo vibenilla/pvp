@@ -1,18 +1,22 @@
 package io.github.togar2.pvp.feature.explosion;
 
-import io.github.togar2.pvp.entity.explosion.CrystalEntity;
+import io.github.togar2.pvp.entity.CombatExperienceOrb;
+import io.github.togar2.pvp.entity.DamageableEntity;
+import io.github.togar2.pvp.entity.projectile.CustomEntityProjectile;
 import io.github.togar2.pvp.events.ExplosionEvent;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.fall.FallFeature;
+import io.github.togar2.pvp.feature.state.VanillaPlayerStateFeature;
 import io.github.togar2.pvp.player.CombatPlayer;
-import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import io.github.togar2.pvp.utils.CollisionUtil;
+import io.github.togar2.pvp.utils.EntityUtil;
 import net.kyori.adventure.nbt.CompoundBinaryTag;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.coordinate.Point;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
+import net.minestom.server.entity.EntityPose;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.ItemEntity;
@@ -21,386 +25,275 @@ import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.damage.DamageType;
+import net.minestom.server.entity.metadata.other.ArmorStandMeta;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.instance.Explosion;
 import net.minestom.server.instance.ExplosionSupplier;
 import net.minestom.server.instance.Instance;
-import net.minestom.server.instance.block.Block;
-import net.minestom.server.item.ItemStack;
-import net.minestom.server.item.Material;
 import net.minestom.server.network.packet.server.play.EntityImpulsePacket;
 import net.minestom.server.network.packet.server.play.ExplosionPacket;
 import net.minestom.server.particle.Particle;
 import net.minestom.server.sound.SoundEvent;
-
 import net.minestom.server.utils.WeightedList;
-import net.minestom.server.utils.WeightedList.Entry;
-import net.minestom.server.utils.time.TimeUnit;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
-import java.util.*;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
 public final class VanillaExplosionSupplier implements ExplosionSupplier {
-    private static final float LIQUID_EXPLOSION_RESISTANCE = 100.0F;
-
-    private final ExplosionFeature feature;
-
-    private final EnchantmentFeature enchantmentFeature;
-    private final FallFeature fallFeature;
-
-    private final WeightedList<ExplosionPacket.BlockParticleInfo> PARTICLES = WeightedList.of(
-            new Entry<>(new ExplosionPacket.BlockParticleInfo(Particle.POOF, 0.5F, 1.0F), 1),
-            new Entry<>(new ExplosionPacket.BlockParticleInfo(Particle.SMOKE, 1.0F, 1.0F), 1)
+    private static final WeightedList<ExplosionPacket.BlockParticleInfo> PARTICLES = WeightedList.of(
+        new WeightedList.Entry<>(new ExplosionPacket.BlockParticleInfo(Particle.POOF, 0.5F, 1.0F), 1),
+        new WeightedList.Entry<>(new ExplosionPacket.BlockParticleInfo(Particle.SMOKE, 1.0F, 1.0F), 1)
     );
 
-    VanillaExplosionSupplier(ExplosionFeature feature, EnchantmentFeature enchantmentFeature, FallFeature fallFeature) {
+    private final ExplosionFeature feature;
+    private final EnchantmentFeature enchantments;
+    private final FallFeature fall;
+    private volatile @Nullable ExplosionLootProvider lootProvider;
+
+    VanillaExplosionSupplier(ExplosionFeature feature, EnchantmentFeature enchantments, FallFeature fall) {
         this.feature = feature;
-        this.enchantmentFeature = enchantmentFeature;
-        this.fallFeature = fallFeature;
+        this.enchantments = enchantments;
+        this.fall = fall;
     }
 
-    @Override
-    public Explosion createExplosion(float centerX, float centerY, float centerZ,
-                                     float strength, @Nullable CompoundBinaryTag additionalData) {
-        return this.createExplosion(centerX, centerY, centerZ, strength, additionalData, null, null);
-    }
+    public static void windBurst(Instance instance, @Nullable Entity source, Point center, float radius,
+        float multiplier, FallFeature fall) {
+        var positions = ExplosionBlocks.collect(instance, center, radius, true, false, false);
+        var entities = targets(instance, source, center, radius);
 
-    public Explosion createExplosion(float centerX, float centerY, float centerZ,
-                                     float strength, @Nullable CompoundBinaryTag additionalData,
-                                     @Nullable Entity sourceEntityOverride, @Nullable Entity causingEntityOverride) {
-        return new Explosion(centerX, centerY, centerZ, strength) {
-            @Override
-            protected List<Point> prepare(Instance instance) {
-                var blocks = new ArrayList<Point>();
-                var random = ThreadLocalRandom.current();
+        for (var entity : entities) {
+            impact(entity, center, radius, multiplier, source, null, EnchantmentFeature.NO_OP, fall);
+        }
 
-                var breakBlocks = true;
-                if (additionalData != null && additionalData.keySet().contains("breakBlocks"))
-                    breakBlocks = additionalData.getBoolean("breakBlocks");
+        Collections.shuffle(positions, ThreadLocalRandom.current());
 
-                if (breakBlocks) {
-                    var blockGetter = new ChunkBlockGetter(instance, null, Block.AIR);
+        for (var position : positions) {
+            WindTrigger.activate(instance, position);
+        }
 
-                    var anchorWater = additionalData != null && additionalData.getBoolean("anchorWater", false);
-                    var originBlock = new Vec(this.getCenterX(), this.getCenterY(), this.getCenterZ()).apply(Vec.Operator.FLOOR);
-
-                    for (var x = 0; x < 16; ++x) {
-                        for (var y = 0; y < 16; ++y) {
-                            for (var z = 0; z < 16; ++z) {
-                                if (x == 0 || x == 15 || y == 0 || y == 15 || z == 0 || z == 15) {
-                                    var xLength = (float) x / 15.0F * 2.0F - 1.0F;
-                                    var yLength = (float) y / 15.0F * 2.0F - 1.0F;
-                                    var zLength = (float) z / 15.0F * 2.0F - 1.0F;
-                                    var length = Math.sqrt(xLength * xLength + yLength * yLength + zLength * zLength);
-                                    xLength /= length;
-                                    yLength /= length;
-                                    zLength /= length;
-                                    var centerX = this.getCenterX();
-                                    var centerY = this.getCenterY();
-                                    var centerZ = this.getCenterZ();
-
-                                    var strengthLeft = this.getStrength() * (0.7F + random.nextFloat() * 0.6F);
-                                    for (; strengthLeft > 0.0F; strengthLeft -= 0.225F) {
-                                        var position = new Vec(centerX, centerY, centerZ);
-                                        var block = blockGetter.getBlock(position);
-                                        var anchorBlock = anchorWater && position.sameBlock(originBlock);
-
-                                        if (anchorBlock || !block.air()) {
-                                            var explosionResistance = anchorBlock ? LIQUID_EXPLOSION_RESISTANCE : this.getExplosionResistance(block);
-                                            strengthLeft -= (explosionResistance + 0.3F) * 0.3F;
-
-                                            if (strengthLeft > 0.0F && !block.air()) {
-                                                var blockPosition = position.apply(Vec.Operator.FLOOR);
-                                                if (!blocks.contains(blockPosition)) {
-                                                    blocks.add(blockPosition);
-                                                }
-                                            }
-                                        }
-
-                                        centerX += xLength * 0.30000001192092896;
-                                        centerY += yLength * 0.30000001192092896;
-                                        centerZ += zLength * 0.30000001192092896;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                var strength = this.getStrength() * 2.0F;
-                var minX_ = (int) Math.floor(this.getCenterX() - strength - 1.0);
-                var maxX_ = (int) Math.floor(this.getCenterX() + strength + 1.0);
-                var minY_ = (int) Math.floor(this.getCenterY() - strength - 1.0);
-                var maxY_ = (int) Math.floor(this.getCenterY() + strength + 1.0);
-                var minZ_ = (int) Math.floor(this.getCenterZ() - strength - 1.0);
-                var maxZ_ = (int) Math.floor(this.getCenterZ() + strength + 1.0);
-
-                var minX = Math.min(minX_, maxX_);
-                var maxX = Math.max(minX_, maxX_);
-                var minY = Math.min(minY_, maxY_);
-                var maxY = Math.max(minY_, maxY_);
-                var minZ = Math.min(minZ_, maxZ_);
-                var maxZ = Math.max(minZ_, maxZ_);
-
-                var centerPoint = new Vec(this.getCenterX(), this.getCenterY(), this.getCenterZ());
-                var sourceEntity = this.getSourceEntity(instance);
-
-                var entities = new ArrayList<>(instance.getEntities().stream()
-                        .filter(entity -> entity != sourceEntity)
-                        .filter(entity -> !(entity instanceof Player player) || player.getGameMode() != GameMode.SPECTATOR)
-                        .filter(entity -> this.intersectsEntity(minX, minY, minZ, maxX, maxY, maxZ, entity))
-                        .toList());
-
-                var anchor = false;
-                if (additionalData != null && additionalData.keySet().contains("anchor")) {
-                    anchor = additionalData.getBoolean("anchor");
-                }
-
-                Damage damageObj;
-                if (anchor) {
-                    damageObj = new Damage(DamageType.BAD_RESPAWN_POINT, null, null, centerPoint, 0);
-                } else {
-                    var causingEntity = this.getCausingEntity(instance);
-                    damageObj = new Damage(causingEntity == null || sourceEntity == null ? DamageType.EXPLOSION : DamageType.PLAYER_EXPLOSION,
-                            sourceEntity, causingEntity, null, 0);
-                }
-
-                var explosionEvent = new ExplosionEvent(instance, blocks, entities, damageObj);
-                EventDispatcher.call(explosionEvent);
-                if (explosionEvent.isCancelled()) return null;
-                damageObj = explosionEvent.getDamageObject();
-
-                for (var entity : entities) {
-                    var distanceStrength = entity.getPosition().distance(centerPoint) / strength;
-                    if (distanceStrength <= 1.0) {
-                        var originY = entity.getEntityType() == EntityType.TNT
-                                ? entity.getPosition().y()
-                                : entity.getPosition().y() + entity.getEyeHeight();
-                        var directionX = entity.getPosition().x() - this.getCenterX();
-                        var directionY = originY - this.getCenterY();
-                        var directionZ = entity.getPosition().z() - this.getCenterZ();
-                        var directionLength = Math.sqrt(directionX * directionX + directionY * directionY + directionZ * directionZ);
-
-                        if (directionLength != 0.0) {
-                            directionX /= directionLength;
-                            directionY /= directionLength;
-                            directionZ /= directionLength;
-                        } else {
-                            directionX = 0.0;
-                            directionY = 0.0;
-                            directionZ = 0.0;
-                        }
-
-                        var exposure = getExposure(centerPoint, entity);
-                        var impactStrength = (1.0 - distanceStrength) * exposure;
-                        var damageAmount = (float) ((impactStrength * impactStrength + impactStrength)
-                                / 2.0 * 7.0 * strength + 1.0);
-
-                        var knockback = impactStrength;
-                        var entityDamage = new Damage(damageObj.getType(), damageObj.getSource(),
-                                damageObj.getAttacker(), damageObj.getSourcePosition(), damageAmount);
-
-                        if (entity instanceof LivingEntity living) {
-                            knockback = VanillaExplosionSupplier.this.enchantmentFeature.getExplosionKnockback(living, impactStrength);
-                            knockback *= 1.0 - living.getAttributeValue(Attribute.EXPLOSION_KNOCKBACK_RESISTANCE);
-                            living.damage(entityDamage);
-                        } else if (entity instanceof CrystalEntity crystal) {
-                            crystal.damage(entityDamage);
-                        }
-
-                        var knockbackVec = new Vec(
-                                directionX * knockback,
-                                directionY * knockback,
-                                directionZ * knockback
-                        );
-
-                        var tps = ServerFlag.SERVER_TICKS_PER_SECOND;
-                        if (entity instanceof Player player) {
-                            VanillaExplosionSupplier.this.fallFeature.resetPostImpulseGraceTime(player);
-
-                            if (this.shouldApplyPlayerKnockback(player)) {
-                                player.sendPacket(new EntityImpulsePacket(player.getEntityId(), knockbackVec));
-                                if (player instanceof CombatPlayer custom) {
-                                    custom.setVelocityNoUpdate(velocity -> velocity.add(knockbackVec.mul(tps)));
-                                }
-                            }
-                        } else {
-                            entity.setVelocity(entity.getVelocity().add(knockbackVec.mul(tps)));
-                        }
-                    }
-                }
-
-                return blocks;
-            }
-
-            @Override
-            public void apply(@NotNull Instance instance) {
-                var blocks = this.prepare(instance);
-                if (blocks == null) return;
-                var tntExplodes = true;
-                if (additionalData != null && additionalData.keySet().contains("tntExplodes"))
-                    tntExplodes = additionalData.getBoolean("tntExplodes");
-
-                var dropBlocks = additionalData != null && additionalData.getBoolean("dropBlocks", false);
-                var dropChance = additionalData == null || additionalData.getBoolean("dropDecay", true)
-                        ? 1.0F / this.getStrength() : 1.0F;
-
-                byte[] records = new byte[3 * blocks.size()];
-                for (var index = 0; index < blocks.size(); index++) {
-                    var blockPosition = blocks.get(index);
-                    var block = instance.getBlock(blockPosition);
-                    if (tntExplodes && block.compare(Block.TNT)) {
-                        var causingEntity = this.getCausingEntity(instance);
-                        VanillaExplosionSupplier.this.feature.primeExplosive(instance, blockPosition, new ExplosionFeature.IgnitionCause.Explosion(causingEntity),
-                                ThreadLocalRandom.current().nextInt(20) + 10);
-                    } else if (dropBlocks && ThreadLocalRandom.current().nextFloat() < dropChance) {
-                        this.dropBlockItem(instance, blockPosition, block);
-                    }
-                    instance.setBlock(blockPosition, Block.AIR);
-                    var x = (byte) (blockPosition.x() - Math.floor(this.getCenterX()));
-                    var y = (byte) (blockPosition.y() - Math.floor(this.getCenterY()));
-                    var z = (byte) (blockPosition.z() - Math.floor(this.getCenterZ()));
-                    records[index * 3] = x;
-                    records[index * 3 + 1] = y;
-                    records[index * 3 + 2] = z;
-                }
-
-                var centerPoint = new Vec(centerX, centerY, centerZ);
-                var explosionParticle = this.getStrength() < 2.0F ? Particle.EXPLOSION : Particle.EXPLOSION_EMITTER;
-
-                for (var player : instance.getPlayers()) {
-                    if (player.getPosition().distanceSquared(centerPoint) >= 4096.0) continue;
-
-                    player.sendPacket(
-                            new ExplosionPacket(
-                                    new Vec(centerX, centerY, centerZ),
-                                    this.getStrength(),
-                                    blocks.size(),
-                                    explosionParticle,
-                                    SoundEvent.ENTITY_GENERIC_EXPLODE,
-                                    VanillaExplosionSupplier.this.PARTICLES
-                            )
-                    );
-                }
-
-                if (additionalData != null && additionalData.keySet().contains("fire")) {
-                    if (additionalData.getBoolean("fire")) {
-                        var random = ThreadLocalRandom.current();
-                        for (var point : blocks) {
-                            var belowBlock = instance.getBlock(point.sub(0, 1, 0));
-                            if (random.nextInt(3) != 0
-                                    || !instance.getBlock(point).air()
-                                    || !belowBlock.solid())
-                                continue;
-
-                            instance.setBlock(point, this.getFireBlock(belowBlock));
-                        }
-                    }
-                }
-
-                this.postSend(instance, blocks);
-            }
-
-            private @Nullable Entity getCausingEntity(Instance instance) {
-                if (causingEntityOverride != null) return causingEntityOverride;
-
-                return this.getEntity(instance, "causingEntity");
-            }
-
-            private @Nullable Entity getSourceEntity(Instance instance) {
-                if (sourceEntityOverride != null) return sourceEntityOverride;
-
-                return this.getEntity(instance, "sourceEntity");
-            }
-
-            private @Nullable Entity getEntity(Instance instance, String key) {
-                if (additionalData == null || !additionalData.keySet().contains(key)) return null;
-
-                return instance.getEntityByUuid(UUID.fromString(additionalData.getString(key)));
-            }
-
-            private boolean shouldApplyPlayerKnockback(Player player) {
-                return player.getGameMode() != GameMode.SPECTATOR
-                        && (player.getGameMode() != GameMode.CREATIVE || !player.isFlying());
-            }
-
-            private boolean intersectsEntity(double minX, double minY, double minZ, double maxX, double maxY, double maxZ, Entity entity) {
-                var boundingBox = entity.getBoundingBox();
-                var entityPosition = entity.getPosition();
-
-                return minX <= entityPosition.x() + boundingBox.maxX()
-                        && maxX >= entityPosition.x() + boundingBox.minX()
-                        && minY <= entityPosition.y() + boundingBox.maxY()
-                        && maxY >= entityPosition.y() + boundingBox.minY()
-                        && minZ <= entityPosition.z() + boundingBox.maxZ()
-                        && maxZ >= entityPosition.z() + boundingBox.minZ();
-            }
-
-            private void dropBlockItem(Instance instance, Point position, Block block) {
-                var material = Material.fromKey(block.key());
-                if (material == null) return;
-
-                var item = new ItemEntity(ItemStack.of(material));
-                item.setPickupDelay(10, TimeUnit.SERVER_TICK);
-                item.setInstance(instance, position.add(0.5, 0.5, 0.5));
-            }
-
-            private float getExplosionResistance(Block block) {
-                var explosionResistance = block.explosionResistance();
-
-                if (block.liquid()) {
-                    explosionResistance = Math.max(explosionResistance, LIQUID_EXPLOSION_RESISTANCE);
-                }
-
-                return explosionResistance;
-            }
-
-            private Block getFireBlock(Block belowBlock) {
-                if (belowBlock.compare(Block.SOUL_SAND) || belowBlock.compare(Block.SOUL_SOIL)) {
-                    return Block.SOUL_FIRE;
-                }
-
-                return Block.FIRE;
-            }
-        };
+        var particle = radius < 2.0F ? Particle.GUST_EMITTER_SMALL : Particle.GUST_EMITTER_LARGE;
+        var sound = source instanceof LivingEntity ? SoundEvent.ENTITY_BREEZE_WIND_BURST : SoundEvent.ENTITY_WIND_CHARGE_WIND_BURST;
+        send(instance, center, radius, positions.size(), particle, sound, WeightedList.of(), source);
     }
 
     public static double getExposure(Point center, Entity entity) {
         var box = entity.getBoundingBox();
-        var xStep = 1 / (box.width() * 2 + 1);
-        var yStep = 1 / (box.height() * 2 + 1);
-        var zStep = 1 / (box.depth() * 2 + 1);
-        var xOffset = (1 - Math.floor(1 / xStep) * xStep) / 2;
-        var zOffset = (1 - Math.floor(1 / zStep) * zStep) / 2;
-        if (xStep < 0 || yStep < 0 || zStep < 0) return 0;
+        var position = entity.getPosition();
+        var offset = entity.getEntityType() == EntityType.WIND_CHARGE || entity.getEntityType() == EntityType.BREEZE_WIND_CHARGE ? -0.15F : 0.0;
+        var minimum = position.add(box.minX(), box.minY() + offset, box.minZ());
+        var size = position.add(box.maxX(), box.maxY() + offset, box.maxZ()).sub(minimum);
+        var xStep = 1.0 / (size.x() * 2.0 + 1.0);
+        var yStep = 1.0 / (size.y() * 2.0 + 1.0);
+        var zStep = 1.0 / (size.z() * 2.0 + 1.0);
 
-        var exposedCount = 0;
-        var rayCount = 0;
-        var dx = 0.0;
-        while (dx <= 1) {
-            var dy = 0.0;
-            while (dy <= 1) {
-                var dz = 0.0;
-                while (dz <= 1) {
-                    var rayX = box.minX() + dx * box.width();
-                    var rayY = box.minY() + dy * box.height();
-                    var rayZ = box.minZ() + dz * box.depth();
-                    var point = new Vec(rayX + xOffset, rayY, rayZ + zOffset).add(entity.getPosition());
-                    if (noBlocking(entity.getInstance(), point, center)) exposedCount++;
-                    rayCount++;
-                    dz += zStep;
+        if (xStep < 0.0 || yStep < 0.0 || zStep < 0.0) return 0.0;
+
+        var xOffset = (1.0 - Math.floor(1.0 / xStep) * xStep) / 2.0;
+        var zOffset = (1.0 - Math.floor(1.0 / zStep) * zStep) / 2.0;
+        var ray = new ExposureRay(entity, center);
+        var visible = 0;
+        var total = 0;
+
+        for (var x = 0.0; x <= 1.0; x += xStep) {
+            for (var y = 0.0; y <= 1.0; y += yStep) {
+                for (var z = 0.0; z <= 1.0; z += zStep) {
+                    var sample = new Vec(minimum.x() + x * size.x() + xOffset, minimum.y() + y * size.y(),
+                        minimum.z() + z * size.z() + zOffset);
+                    total++;
+
+                    if (ray.visible(sample)) visible++;
                 }
-                dy += yStep;
             }
-            dx += xStep;
         }
 
-        return exposedCount / (double) rayCount;
+        return (float) visible / total;
     }
 
     public static boolean noBlocking(Instance instance, Point start, Point end) {
         return CollisionUtil.hasLineOfSight(instance, start, end);
+    }
+
+    private static List<Entity> targets(Instance instance, @Nullable Entity source, Point center, float radius) {
+        if (radius < 1.0E-5F) return new ArrayList<>();
+
+        var extent = radius * 2.0F + 1.0;
+        var minimum = center.asVec().sub(extent).apply(Vec.Operator.FLOOR);
+        var maximum = center.asVec().add(extent).apply(Vec.Operator.FLOOR);
+        return EntityUtil.intersecting(instance, new BoundingBox(minimum, maximum), source);
+    }
+
+    private static void impact(Entity entity, Point center, float radius, float multiplier, @Nullable Entity source,
+        @Nullable Damage damage, EnchantmentFeature enchantments, FallFeature fall) {
+        if (entity.isRemoved() || radius < 1.0E-5F) return;
+
+        var diameter = radius * 2.0F;
+        var position = entity.getPosition();
+        var fraction = position.distance(center) / diameter;
+
+        if (fraction > 1.0) return;
+
+        var type = entity.getEntityType();
+        var fromWind = source != null && (source.getEntityType() == EntityType.WIND_CHARGE
+            || source.getEntityType() == EntityType.BREEZE_WIND_CHARGE);
+
+        if (type == EntityType.WARDEN && (entity.getPose() == EntityPose.DIGGING || entity.getPose() == EntityPose.EMERGING)) return;
+        if (type == EntityType.ARMOR_STAND && (fromWind || entity.isInvisible())) return;
+        if (fromWind && (entity instanceof ItemEntity || type == EntityType.PAINTING
+            || type == EntityType.ITEM_FRAME || type == EntityType.GLOW_ITEM_FRAME || type == EntityType.LEASH_KNOT)) return;
+
+        var wind = type == EntityType.WIND_CHARGE || type == EntityType.BREEZE_WIND_CHARGE;
+        var origin = type == EntityType.TNT ? position : position.add(0.0, entity.getEyeHeight(), 0.0);
+        var direction = origin.asVec().sub(center);
+        var exposure = (1.0 - fraction) * getExposure(center, entity);
+
+        var team = source instanceof LivingEntity livingSource ? livingSource.getTeam() : null;
+
+        if (damage != null && (team == null || team.isAllowFriendlyFire()
+            || !(entity instanceof LivingEntity teammate) || teammate.getTeam() != team)) {
+            var amount = (float) ((exposure * exposure + exposure) / 2.0 * 7.0 * diameter + 1.0);
+            var hit = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), amount);
+
+            if (entity instanceof LivingEntity living) {
+                living.damage(hit);
+            } else if (entity instanceof DamageableEntity damageable) {
+                damageable.damage(hit);
+            } else if (entity instanceof CombatExperienceOrb orb) {
+                orb.damage(hit);
+            } else if (entity instanceof ItemEntity item) {
+                ExplosionItems.hurt(item, hit);
+            }
+
+            if (entity.isRemoved()) return;
+        }
+
+        if (entity instanceof Player player) {
+            if (source != null && source.getEntityType() == EntityType.WIND_CHARGE) {
+                fall.setIgnoreFallDamageFromCurrentImpulse(player, position.y());
+            } else {
+                fall.resetPostImpulseGraceTime(player);
+            }
+
+            if (player.getGameMode() == GameMode.SPECTATOR || player.isFlying() && player.getGameMode() == GameMode.CREATIVE) return;
+            if (damage == null && player.isFlying()) multiplier = 0.0F;
+        }
+
+        if ((wind || type == EntityType.FIREBALL) && entity instanceof CustomEntityProjectile projectile) {
+            var owner = source instanceof CustomEntityProjectile cause ? cause.getShooter() : null;
+            projectile.setShooter(damage == null ? owner : damage.getAttacker());
+        }
+
+        if (wind || entity.getVehicle() != null || entity.getEntityMeta() instanceof ArmorStandMeta stand && stand.isMarker()) return;
+
+        var power = exposure * multiplier;
+
+        if (entity instanceof LivingEntity living) {
+            power = enchantments.getExplosionKnockback(living, power)
+                * (1.0 - living.getAttributeValue(Attribute.EXPLOSION_KNOCKBACK_RESISTANCE));
+        }
+
+        var impulse = direction.length() < 1.0E-4 ? Vec.ZERO : direction.normalize().mul(power);
+        var velocity = impulse.mul(MinecraftServer.TICK_PER_SECOND);
+
+        if (entity instanceof Player player) {
+            player.sendPacket(new EntityImpulsePacket(entity.getEntityId(), impulse));
+
+            if (player instanceof CombatPlayer combatPlayer) {
+                combatPlayer.setVelocityNoUpdate(current -> current.add(velocity));
+            }
+        } else {
+            var driver = VanillaPlayerStateFeature.controllingPlayer(entity);
+
+            if (driver != null) {
+                driver.sendPacket(new EntityImpulsePacket(entity.getEntityId(), impulse));
+            } else {
+                entity.setVelocity(entity.getVelocity().add(velocity));
+            }
+        }
+    }
+
+    private static void send(Instance instance, Point center, float radius, int count, Particle particle,
+        SoundEvent sound, WeightedList<ExplosionPacket.BlockParticleInfo> particles, @Nullable Entity source) {
+        var packet = new ExplosionPacket(center, radius, count, particle, source != null && source.isSilent() ? null : sound, particles);
+
+        for (var player : instance.getPlayers()) {
+            if (player.getPosition().distanceSquared(center) < 4096.0) player.sendPacket(packet);
+        }
+    }
+
+    private static @Nullable Entity resolve(Instance instance, CompoundBinaryTag data, String key, @Nullable Entity override) {
+        if (override != null || !data.keySet().contains(key)) return override;
+
+        return instance.getEntityByUuid(UUID.fromString(data.getString(key)));
+    }
+
+    public void setLootProvider(@Nullable ExplosionLootProvider provider) {
+        this.lootProvider = provider;
+    }
+
+    public Explosion createMinecartExplosion(Entity minecart, float strength, boolean primed, @Nullable Entity attacker) {
+        var data = CompoundBinaryTag.builder().putBoolean("protectRails", primed).build();
+        return this.createExplosion(minecart.getPosition(), strength, data, minecart, attacker);
+    }
+
+    @Override
+    public Explosion createExplosion(float centerX, float centerY, float centerZ, float strength, @Nullable CompoundBinaryTag data) {
+        return this.createExplosion(centerX, centerY, centerZ, strength, data, null, null);
+    }
+
+    public Explosion createExplosion(float centerX, float centerY, float centerZ, float strength,
+        @Nullable CompoundBinaryTag data, @Nullable Entity source, @Nullable Entity attacker) {
+        return this.createExplosion(new Vec(centerX, centerY, centerZ), strength, data, source, attacker);
+    }
+
+    public Explosion createExplosion(Point center, float strength, @Nullable CompoundBinaryTag additionalData,
+        @Nullable Entity sourceOverride, @Nullable Entity attackerOverride) {
+        if (!Float.isFinite(strength)) throw new IllegalArgumentException("Explosion strength must be finite");
+
+        var data = additionalData == null ? CompoundBinaryTag.empty() : additionalData;
+        var destroy = data.getBoolean("breakBlocks", true);
+
+        return new Explosion((float) center.x(), (float) center.y(), (float) center.z(), strength) {
+            @Override
+            protected List<Point> prepare(Instance instance) {
+                return ExplosionBlocks.collect(instance, center, strength, false,
+                    data.getBoolean("anchorWater"), data.getBoolean("protectRails"));
+            }
+
+            @Override
+            public void apply(Instance instance) {
+                var source = resolve(instance, data, "sourceEntity", sourceOverride);
+                var attacker = resolve(instance, data, "causingEntity", attackerOverride);
+                var damageType = source == null || attacker == null ? DamageType.EXPLOSION : DamageType.PLAYER_EXPLOSION;
+                var damage = data.getBoolean("anchor") ? new Damage(DamageType.BAD_RESPAWN_POINT, null, null, center, 0.0F)
+                    : new Damage(damageType, source, attacker, null, 0.0F);
+                var positions = this.prepare(instance);
+                var entities = targets(instance, source, center, strength);
+                var event = new ExplosionEvent(instance, positions, entities, damage);
+                EventDispatcher.call(event);
+
+                if (event.isCancelled()) return;
+
+                var supplier = VanillaExplosionSupplier.this;
+
+                for (var entity : entities) {
+                    impact(entity, center, strength, 1.0F, source, event.getDamageObject(), supplier.enchantments, supplier.fall);
+                }
+
+                if (destroy) {
+                    Collections.shuffle(positions, ThreadLocalRandom.current());
+                    ExplosionBlocks.destroy(instance, positions, data, strength, source, attacker, supplier.feature, supplier.lootProvider);
+                }
+
+                if (data.getBoolean("fire")) ExplosionBlocks.ignite(instance, positions);
+
+                var particle = strength < 2.0F || !destroy ? Particle.EXPLOSION : Particle.EXPLOSION_EMITTER;
+                send(instance, center, strength, positions.size(), particle, SoundEvent.ENTITY_GENERIC_EXPLODE, PARTICLES, source);
+                this.postSend(instance, positions);
+            }
+        };
     }
 }
