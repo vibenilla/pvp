@@ -3,31 +3,53 @@ package io.github.togar2.pvp.feature.cooldown;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
+import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.config.PlayerInitReason;
+import net.kyori.adventure.sound.Sound;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.component.DataComponents;
+import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.Player;
+import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.player.PlayerUseItemEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
 import net.minestom.server.item.ItemStack;
+import net.minestom.server.item.Material;
+import net.minestom.server.item.instrument.Instrument;
 import net.minestom.server.network.packet.server.play.SetCooldownPacket;
 import net.minestom.server.tag.Tag;
 
 import java.util.HashMap;
-import java.util.Iterator;
 import java.util.Map;
+import java.util.function.ToIntFunction;
 
 /**
  * Vanilla implementation of {@link ItemCooldownFeature}
  */
 public class VanillaItemCooldownFeature implements ItemCooldownFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaItemCooldownFeature> DEFINED = new DefinedFeature<>(
-            FeatureType.ITEM_COOLDOWN, configuration -> new VanillaItemCooldownFeature(),
-            VanillaItemCooldownFeature::initPlayer
+            FeatureType.ITEM_COOLDOWN, VanillaItemCooldownFeature::new,
+            VanillaItemCooldownFeature::initPlayer, FeatureType.ITEM_DAMAGE
     );
 
     public static final Tag<Map<String, Long>> COOLDOWN_END = Tag.Transient("cooldownEnd");
+    private final FeatureConfiguration configuration;
+    private final ToIntFunction<Instrument> durabilityCost;
+
+    public VanillaItemCooldownFeature() {
+        this(new FeatureConfiguration());
+    }
+
+    public VanillaItemCooldownFeature(FeatureConfiguration configuration) {
+        this(configuration, instrument -> 0);
+    }
+
+    public VanillaItemCooldownFeature(FeatureConfiguration configuration, ToIntFunction<Instrument> durabilityCost) {
+        this.configuration = configuration;
+        this.durabilityCost = durabilityCost;
+    }
 
     private static void initPlayer(Player player, PlayerInitReason reason) {
         if (reason == PlayerInitReason.INSTANCE_CHANGE) return;
@@ -51,7 +73,7 @@ public class VanillaItemCooldownFeature implements ItemCooldownFeature, Registra
             var iterator = cooldown.entrySet().iterator();
 
             while (iterator.hasNext()) {
-                Map.Entry<String, Long> entry = iterator.next();
+                var entry = iterator.next();
                 if (entry.getValue() <= time) {
                     iterator.remove();
                     this.sendCooldownPacket(player, entry.getKey(), 0);
@@ -60,8 +82,42 @@ public class VanillaItemCooldownFeature implements ItemCooldownFeature, Registra
         });
 
         node.addListener(PlayerUseItemEvent.class, event -> {
-            if (this.hasCooldown(event.getPlayer(), event.getItemStack()))
+            var player = event.getPlayer();
+            var stack = event.getItemStack();
+
+            if (this.hasCooldown(player, stack)) {
                 event.setCancelled(true);
+                return;
+            }
+
+            if (stack.material() != Material.GOAT_HORN || player.isUsingItem()) return;
+
+            var holder = stack.get(DataComponents.INSTRUMENT);
+            var instrument = holder == null ? null : holder.resolve(MinecraftServer.getInstrumentRegistry());
+            var instance = player.getInstance();
+
+            if (instrument == null || instance == null) return;
+
+            var volume = instrument.range() / 16.0F;
+            var sound = Sound.sound(instrument.soundEvent(), Sound.Source.RECORD, volume, 1.0F);
+            var radius = Math.max(16.0F, instrument.range());
+
+            for (var listener : instance.getPlayers()) {
+                if (listener == player || listener.getDistanceSquared(player) >= radius * radius) continue;
+
+                listener.playSound(sound, player);
+            }
+
+            var damage = this.durabilityCost.applyAsInt(instrument);
+
+            if (damage > 0) {
+                var slot = event.getHand() == PlayerHand.MAIN ? EquipmentSlot.MAIN_HAND : EquipmentSlot.OFF_HAND;
+                this.configuration.get(FeatureType.ITEM_DAMAGE).damageEquipment(player, slot, damage);
+            }
+
+            var ticks = (int) (instrument.useDuration() * MinecraftServer.TICK_PER_SECOND);
+
+            if (ticks > 0) this.setCooldown(player, stack, ticks);
         });
     }
 
