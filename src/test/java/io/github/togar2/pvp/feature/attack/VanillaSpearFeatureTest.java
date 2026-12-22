@@ -20,6 +20,7 @@ import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnvTest
 public final class VanillaSpearFeatureTest {
@@ -45,9 +46,16 @@ public final class VanillaSpearFeatureTest {
 
             var target = new LivingEntity(EntityType.ZOMBIE);
             target.setInstance(instance, new Pos(0.0, 40.0, 2.5)).join();
+            target.setHealth(20.0F);
             var damages = env.trackEvent(EntityDamageEvent.class, EventFilter.ENTITY, target);
 
             EventDispatcher.call(new PlayerStabEvent(attacker));
+            assertEquals(20.0F, target.getHealth());
+
+            for (var tick = 0; tick < 23; tick++) env.tick();
+
+            EventDispatcher.call(new PlayerStabEvent(attacker));
+            assertTrue(target.getHealth() < 20.0F);
             env.tick();
             EventDispatcher.call(new PlayerStabEvent(attacker));
 
@@ -75,8 +83,10 @@ public final class VanillaSpearFeatureTest {
             var attacker = env.createPlayer(instance, new Pos(8.5, 40.0, 8.5));
             attacker.setGameMode(GameMode.SURVIVAL);
             attacker.setItemInMainHand(ItemStack.of(Material.NETHERITE_SPEAR));
+
             for (var y = 40; y <= 42; y++) instance.setBlock(8, y, 10, Block.STONE);
-            env.tick();
+
+            for (var tick = 0; tick < 24; tick++) env.tick();
 
             var target = new LivingEntity(EntityType.ZOMBIE);
             target.setInstance(instance, new Pos(8.5, 40.0, 11.5)).join();
@@ -87,7 +97,8 @@ public final class VanillaSpearFeatureTest {
             assertEquals(20.0F, target.getHealth());
 
             for (var y = 40; y <= 42; y++) instance.setBlock(8, y, 10, Block.AIR);
-            for (var tick = 0; tick < 80; tick++) env.tick();
+
+            for (var tick = 0; tick < 23; tick++) env.tick();
 
             EventDispatcher.call(new PlayerStabEvent(attacker));
             damages.assertCount(1);
