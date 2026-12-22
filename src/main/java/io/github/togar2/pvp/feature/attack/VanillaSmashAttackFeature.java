@@ -7,12 +7,12 @@ import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.explosion.VanillaExplosionSupplier;
 import io.github.togar2.pvp.feature.fall.FallFeature;
+import io.github.togar2.pvp.feature.fall.VanillaFallFeature;
 import io.github.togar2.pvp.player.CombatPlayer;
+import io.github.togar2.pvp.utils.EffectUtil;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
-import net.minestom.server.coordinate.Point;
-import net.minestom.server.coordinate.Pos;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EntityType;
@@ -21,17 +21,16 @@ import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.metadata.other.ArmorStandMeta;
+import net.minestom.server.entity.metadata.animal.tameable.TameableAnimalMeta;
 import net.minestom.server.item.enchant.EffectComponent;
 import net.minestom.server.item.enchant.Enchantment;
-import net.minestom.server.network.packet.server.play.ParticlePacket;
-import net.minestom.server.network.packet.server.play.WorldEventPacket;
-import net.minestom.server.particle.Particle;
+import net.minestom.server.worldevent.WorldEvent;
 import net.minestom.server.sound.SoundEvent;
 
 /**
  * Vanilla implementation of {@link SmashAttackFeature}
  */
-public class VanillaSmashAttackFeature implements SmashAttackFeature {
+public final class VanillaSmashAttackFeature implements SmashAttackFeature {
     public static final DefinedFeature<VanillaSmashAttackFeature> DEFINED = new DefinedFeature<>(
             FeatureType.SMASH_ATTACK, VanillaSmashAttackFeature::new,
             FeatureType.FALL, FeatureType.ENCHANTMENT
@@ -41,13 +40,12 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
     private static final float WIND_BURST_FALL_THRESHOLD = 1.5F;
     private static final float SMASH_ATTACK_HEAVY_THRESHOLD = 5.0F;
     private static final double SMASH_ATTACK_KNOCKBACK_RADIUS = 3.5;
-    private static final double SMASH_ATTACK_KNOCKBACK_POWER = 0.7;
-    private static final double SMASH_ATTACK_VERTICAL_KNOCKBACK = 0.7;
+    private static final float SMASH_ATTACK_KNOCKBACK_POWER = 0.7F;
+    private static final float SMASH_ATTACK_VERTICAL_KNOCKBACK = 0.7F;
     private static final float[] WIND_BURST_POWER_BY_LEVEL = {1.2F, 1.75F, 2.2F};
     private static final float WIND_BURST_FALLBACK_BASE_POWER = 1.5F;
     private static final float WIND_BURST_FALLBACK_POWER_PER_LEVEL = 0.35F;
-    private static final double WIND_BURST_RADIUS = 3.5;
-    private static final int SMASH_ATTACK_LEVEL_EVENT = 2013;
+    private static final float WIND_BURST_RADIUS = 3.5F;
     private static final int SMASH_ATTACK_PARTICLE_COUNT = 750;
 
     private final FeatureConfiguration configuration;
@@ -101,11 +99,11 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
     public void applySmashAttack(LivingEntity attacker, LivingEntity target) {
         if (!this.canSmashAttack(attacker)) return;
 
-        var tps = ServerFlag.SERVER_TICKS_PER_SECOND;
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
         var fallDistance = this.fallFeature.getFallDistance(attacker);
 
         var velocity = attacker.getVelocity();
-        attacker.setVelocity(new Vec(velocity.x(), 0.01 * tps, velocity.z()));
+        attacker.setVelocity(new Vec(velocity.x(), 0.01F * ticksPerSecond, velocity.z()));
         this.fallFeature.setIgnoreFallDamageFromCurrentImpulse(attacker);
 
         if (attacker instanceof CombatPlayer combatPlayer) {
@@ -113,19 +111,15 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
         }
 
         var heavySmash = fallDistance > SMASH_ATTACK_HEAVY_THRESHOLD;
-        if (target.isOnGround()) {
-            if (attacker instanceof Player) {
-                this.fallFeature.setExtraFallParticles(attacker, true);
-            }
+        if (target.isOnGround() && attacker instanceof Player) {
+            this.fallFeature.setExtraFallParticles(attacker, true);
+        }
 
-            var sound = heavySmash ? SoundEvent.ITEM_MACE_SMASH_GROUND_HEAVY : SoundEvent.ITEM_MACE_SMASH_GROUND;
+        if (!attacker.isSilent()) {
+            var sound = !target.isOnGround() ? SoundEvent.ITEM_MACE_SMASH_AIR
+                    : heavySmash ? SoundEvent.ITEM_MACE_SMASH_GROUND_HEAVY : SoundEvent.ITEM_MACE_SMASH_GROUND;
             ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
                     sound, attacker instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                    1.0F, 1.0F
-            ), attacker);
-        } else {
-            ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
-                    SoundEvent.ITEM_MACE_SMASH_AIR, attacker instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
                     1.0F, 1.0F
             ), attacker);
         }
@@ -142,37 +136,12 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
         if (attacker instanceof Player player && player.isFlying()) return;
         if (this.fallFeature.getFallDistance(attacker) < WIND_BURST_FALL_THRESHOLD) return;
 
-        var power = this.getWindBurstPower(windBurstLevel);
+        var instance = attacker.getInstance();
 
-        var attackerPosition = attacker.getPosition();
-        attacker.sendPacketToViewersAndSelf(new ParticlePacket(
-                Particle.GUST_EMITTER_SMALL, false, false,
-                attackerPosition.x(), attackerPosition.y() + 0.5, attackerPosition.z(),
-                0.0F, 0.0F, 0.0F,
-                0.0F, 1
-        ));
-        attacker.sendPacketToViewersAndSelf(new ParticlePacket(
-                Particle.GUST_EMITTER_LARGE, false, false,
-                attackerPosition.x(), attackerPosition.y() + 0.5, attackerPosition.z(),
-                0.0F, 0.0F, 0.0F,
-                0.0F, 1
-        ));
+        if (instance == null) return;
 
-        ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
-                SoundEvent.ENTITY_WIND_CHARGE_WIND_BURST, attacker instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                1.0F, 1.0F
-        ), attacker);
-
-        assert attacker.getInstance() != null;
-        var radius = WIND_BURST_RADIUS * 2.0;
-
-        this.applyWindBurstKnockback(attackerPosition, power, attacker);
-
-        for (var nearbyEntity : attacker.getInstance().getNearbyEntities(attackerPosition, radius)) {
-            if (nearbyEntity == attacker) continue;
-
-            this.applyWindBurstKnockback(attackerPosition, power, nearbyEntity);
-        }
+        VanillaExplosionSupplier.windBurst(instance, null, attacker.getPosition(), WIND_BURST_RADIUS,
+            this.getWindBurstPower(windBurstLevel), this.fallFeature);
     }
 
     private float getWindBurstPower(int windBurstLevel) {
@@ -183,46 +152,27 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
         return WIND_BURST_FALLBACK_BASE_POWER + WIND_BURST_FALLBACK_POWER_PER_LEVEL * (windBurstLevel - 1);
     }
 
-    private void applyWindBurstKnockback(Pos attackerPosition, float power, Entity nearbyEntity) {
-        if (this.isMarkerArmorStand(nearbyEntity)) return;
-        if (nearbyEntity instanceof Player player && player.getGameMode() == GameMode.SPECTATOR) return;
-        if (nearbyEntity instanceof Player player && player.getGameMode() == GameMode.CREATIVE && player.isFlying()) return;
-
-        var originY = nearbyEntity.getPosition().y() + nearbyEntity.getEyeHeight();
-        var origin = new Vec(nearbyEntity.getPosition().x(), originY, nearbyEntity.getPosition().z());
-        var direction = origin.sub(attackerPosition.asVec());
-        var directionLength = direction.length();
-        var radius = WIND_BURST_RADIUS * 2.0;
-        if (directionLength <= 0 || directionLength > radius) return;
-
-        var exposure = VanillaExplosionSupplier.getExposure(attackerPosition, nearbyEntity);
-        var knockbackFactor = (1.0 - directionLength / radius) * exposure * power;
-        if (nearbyEntity instanceof LivingEntity nearbyLiving) {
-            knockbackFactor *= 1.0 - nearbyLiving.getAttributeValue(Attribute.EXPLOSION_KNOCKBACK_RESISTANCE);
-        }
-        var knockbackVector = direction.normalize().mul(knockbackFactor);
-        nearbyEntity.setVelocity(nearbyEntity.getVelocity().add(knockbackVector.mul(ServerFlag.SERVER_TICKS_PER_SECOND)));
-
-        if (nearbyEntity instanceof LivingEntity nearbyLiving) this.fallFeature.resetPostImpulseGraceTime(nearbyLiving);
-    }
-
     private void applySmashKnockback(LivingEntity attacker, LivingEntity target, boolean heavySmash) {
-        var onPosition = target.getPosition().sub(0.0, 0.2, 0.0).asBlockVec();
-        target.sendPacketToViewersAndSelf(new WorldEventPacket(
-                SMASH_ATTACK_LEVEL_EVENT, onPosition, SMASH_ATTACK_PARTICLE_COUNT, false
-        ));
+        var instance = attacker.getInstance();
 
-        assert target.getInstance() != null;
-        var tps = ServerFlag.SERVER_TICKS_PER_SECOND;
+        if (instance == null) return;
 
-        for (var nearbyEntity : target.getInstance().getNearbyEntities(target.getPosition(), SMASH_ATTACK_KNOCKBACK_RADIUS)) {
-            this.applySmashKnockbackToEntity(attacker, target, heavySmash, tps, nearbyEntity);
+        var onPosition = VanillaFallFeature.getOnPos(target, target.getPreviousPosition(), target.getPosition(),
+            target.isOnGround(), 1.0E-5F);
+        EffectUtil.sendNearby(instance, WorldEvent.PARTICLES_SMASH_ATTACK, onPosition.blockX(), onPosition.blockY(),
+                onPosition.blockZ(), SMASH_ATTACK_PARTICLE_COUNT, 64.0, false);
+
+        for (var nearbyEntity : instance.getNearbyEntities(target.getPosition(), SMASH_ATTACK_KNOCKBACK_RADIUS)) {
+            this.applySmashKnockbackToEntity(attacker, target, heavySmash, nearbyEntity);
         }
     }
 
-    private void applySmashKnockbackToEntity(LivingEntity attacker, LivingEntity target, boolean heavySmash, int tps, Entity nearbyEntity) {
+    private void applySmashKnockbackToEntity(LivingEntity attacker, LivingEntity target, boolean heavySmash, Entity nearbyEntity) {
         if (nearbyEntity == attacker || nearbyEntity == target) return;
         if (!(nearbyEntity instanceof LivingEntity nearbyLiving)) return;
+        if (attacker.getTeam() != null && attacker.getTeam() == nearbyLiving.getTeam()) return;
+        if (nearbyEntity.getEntityMeta() instanceof TameableAnimalMeta animal && animal.isTamed()
+            && target.getUuid().equals(animal.getOwner())) return;
         if (this.isMarkerArmorStand(nearbyEntity)) return;
         if (nearbyEntity instanceof Player nearbyPlayer && nearbyPlayer.getGameMode() == GameMode.SPECTATOR) return;
         if (nearbyEntity instanceof Player nearbyPlayer && nearbyPlayer.getGameMode() == GameMode.CREATIVE && nearbyPlayer.isFlying()) return;
@@ -230,7 +180,6 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
 
         var direction = nearbyEntity.getPosition().asVec().sub(target.getPosition().asVec());
         var directionLength = direction.length();
-        if (directionLength <= 0) return;
 
         var knockbackResistance = nearbyLiving.getAttributeValue(Attribute.KNOCKBACK_RESISTANCE);
         var knockbackPower = (SMASH_ATTACK_KNOCKBACK_RADIUS - directionLength)
@@ -240,12 +189,13 @@ public class VanillaSmashAttackFeature implements SmashAttackFeature {
 
         if (knockbackPower <= 0) return;
 
-        var knockbackVector = direction.normalize().mul(knockbackPower);
+        var knockbackVector = directionLength < 1.0E-4 ? Vec.ZERO : direction.normalize().mul(knockbackPower);
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
         var nearbyVelocity = nearbyLiving.getVelocity();
         nearbyLiving.setVelocity(new Vec(
-                nearbyVelocity.x() + knockbackVector.x() * tps,
-                nearbyVelocity.y() + SMASH_ATTACK_VERTICAL_KNOCKBACK * tps,
-                nearbyVelocity.z() + knockbackVector.z() * tps
+                nearbyVelocity.x() + knockbackVector.x() * ticksPerSecond,
+                nearbyVelocity.y() + SMASH_ATTACK_VERTICAL_KNOCKBACK * ticksPerSecond,
+                nearbyVelocity.z() + knockbackVector.z() * ticksPerSecond
         ));
 
         if (nearbyLiving instanceof CombatPlayer combatPlayer) {
