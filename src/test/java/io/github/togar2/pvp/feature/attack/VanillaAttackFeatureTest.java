@@ -29,7 +29,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @EnvTest
 public final class VanillaAttackFeatureTest {
     @Test
-    public void sprintAttackRequiresClientSprintReleaseBeforeRestart(Env env) {
+    public void sprintAttackAllowsImmediateClientSprintRestart(Env env) {
         var featureSet = CombatFeatures.legacyVanilla();
         var attackFeature = featureSet.get(FeatureType.ATTACK);
         var node = featureSet.createNode();
@@ -45,20 +45,23 @@ public final class VanillaAttackFeatureTest {
             var player = env.createPlayer(instance, new Pos(0.0, 40.0, 0.0));
             var target = new LivingEntity(EntityType.ZOMBIE);
             target.setInstance(instance, new Pos(0.0, 40.0, -1.0)).join();
+            var secondTarget = new LivingEntity(EntityType.ZOMBIE);
+            secondTarget.setInstance(instance, new Pos(1.0, 40.0, 0.0)).join();
             player.setGameMode(GameMode.SURVIVAL);
             player.setSprinting(true);
 
             attackFeature.performAttack(player, target);
+            assertFalse(player.isSprinting());
             this.sprint(player, ClientEntityActionPacket.Action.START_SPRINTING);
-            attackFeature.performAttack(player, target);
-
+            assertTrue(player.isSprinting());
+            attackFeature.performAttack(player, secondTarget);
             assertFalse(player.isSprinting());
 
             this.sprint(player, ClientEntityActionPacket.Action.STOP_SPRINTING);
             this.sprint(player, ClientEntityActionPacket.Action.START_SPRINTING);
             attackFeature.performAttack(player, target);
 
-            assertEquals(List.of(true, false, true), sprintAttacks);
+            assertEquals(List.of(true, true, true), sprintAttacks);
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(attackListener);
             MinecraftServer.getGlobalEventHandler().removeChild(node);
