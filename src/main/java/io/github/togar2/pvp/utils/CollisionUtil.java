@@ -12,7 +12,7 @@ import net.minestom.server.entity.Entity;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.WorldBorder;
 import net.minestom.server.instance.block.Block;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.List;
 import java.util.function.Function;
@@ -41,12 +41,11 @@ public final class CollisionUtil {
     }
 
     public static boolean hasLineOfSight(Instance instance, Point start, Point end) {
-        var startPosition = start.asPos();
-        var blockGetter = new ChunkBlockGetter(instance, instance.getChunkAt(startPosition), Block.STONE);
-        var result = BlockCollision.handlePhysics(new BoundingBox(0.0, 0.0, 0.0), end.sub(start).asVec(),
-                startPosition, blockGetter, null, false);
+        return hasLineOfSight(new ChunkBlockGetter(instance, instance.getChunkAt(start), Block.STONE), start, end);
+    }
 
-        return result.newPosition().samePoint(end, 1.0E-5);
+    public static boolean hasLineOfSight(Block.Getter blockGetter, Point start, Point end) {
+        return ProjectileUtil.clipBlocks(blockGetter, start.asPos(), end.asPos()) == null;
     }
 
     public static @Nullable Pos clipBlocks(Block.Getter blockGetter, Point start, Point end) {
