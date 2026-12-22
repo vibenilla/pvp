@@ -9,9 +9,10 @@ import io.github.togar2.pvp.potion.item.CombatPotionTypes;
 import net.minestom.server.MinecraftServer;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
-import net.minestom.server.entity.attribute.AttributeInstance;
 import net.minestom.server.event.EventNode;
+import net.minestom.server.event.GlobalEventHandler;
 import net.minestom.server.event.trait.EntityInstanceEvent;
+import org.jspecify.annotations.Nullable;
 
 /**
  * The main class of MinestomPvP, which contains the {@link MinestomPvP#init()} method.
@@ -19,6 +20,9 @@ import net.minestom.server.event.trait.EntityInstanceEvent;
  * It can also be used to set legacy attack for a player, see {@link MinestomPvP#setLegacyAttack(Player, boolean)}.
  */
 public class MinestomPvP {
+    private static @Nullable GlobalEventHandler initializedHandler;
+    private static boolean installedProvider;
+
     public static EventNode<EntityInstanceEvent> events() {
         return CombatFeatures.modernVanilla().createNode();
     }
@@ -40,15 +44,21 @@ public class MinestomPvP {
         init(true);
     }
 
-    public static void init(boolean player) {
-        CombatEnchantments.registerAll();
-        CombatPotionEffects.registerAll();
-        CombatPotionTypes.registerAll();
+    public static synchronized void init(boolean player) {
+        var handler = MinecraftServer.getGlobalEventHandler();
 
-        CombatPlayer.init(MinecraftServer.getGlobalEventHandler());
+        if (handler != initializedHandler) {
+            CombatEnchantments.registerAll();
+            CombatPotionEffects.registerAll();
+            CombatPotionTypes.registerAll();
+            CombatPlayer.init(handler);
+            initializedHandler = handler;
+            installedProvider = false;
+        }
 
-        if (player) {
+        if (player && !installedProvider) {
             MinecraftServer.getConnectionManager().setPlayerProvider(CombatPlayerImpl::new);
+            installedProvider = true;
         }
     }
 
