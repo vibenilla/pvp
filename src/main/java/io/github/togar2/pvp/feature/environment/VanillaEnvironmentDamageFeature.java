@@ -8,6 +8,7 @@ import io.github.togar2.pvp.feature.config.PlayerInitReason;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.enchantment.VanillaEnchantmentFeature;
 import io.github.togar2.pvp.feature.provider.DifficultyProvider;
+import io.github.togar2.pvp.utils.BlockUtil;
 import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import io.github.togar2.pvp.utils.FluidUtil;
 import io.github.togar2.pvp.utils.PotionFlags;
@@ -19,6 +20,7 @@ import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.CoordConversion;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
+import net.minestom.server.entity.EntityPose;
 import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.GameMode;
@@ -26,15 +28,23 @@ import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.DamageType;
+import net.minestom.server.entity.metadata.animal.AbstractHorseMeta;
+import net.minestom.server.entity.metadata.minecart.AbstractMinecartMeta;
+import net.minestom.server.entity.metadata.monster.CreakingMeta;
+import net.minestom.server.entity.metadata.other.BoatMeta;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.entity.EntityTickEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
+import net.minestom.server.instance.EntityTracker;
 import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.WorldBorder;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.instance.block.BlockFace;
+import net.minestom.server.instance.gamerule.GameRule;
+import net.minestom.server.network.packet.server.play.TeamsPacket.CollisionRule;
+import net.minestom.server.scoreboard.Team;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.item.Material;
 import net.minestom.server.potion.Potion;
@@ -43,7 +53,7 @@ import net.minestom.server.registry.RegistryKey;
 import net.minestom.server.tag.Tag;
 import net.minestom.server.world.Difficulty;
 
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.Set;
 import java.util.concurrent.ThreadLocalRandom;
@@ -70,7 +80,8 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
     private static final int LAVA_IGNITE_TICKS = 15 * 20;
     private static final int TURTLE_HELMET_WATER_BREATHING_TICKS = 200;
     private static final byte TURTLE_HELMET_WATER_BREATHING_FLAGS = PotionFlags.create(false, false, true);
-    private static final int DEFAULT_MAX_ENTITY_CRAMMING = 24;
+    public static final Tag<Integer> CRAMMING_LIMIT = Tag.Transient("pvp:max_entity_cramming");
+    private static final Tag<Integer> FIRE_IMMUNITY = Tag.Transient("pvp:fire_immunity");
     private static final double WORLD_BORDER_SAFE_ZONE = 5.0;
     private static final double WORLD_BORDER_DAMAGE_PER_BLOCK = 0.2;
 
@@ -89,20 +100,27 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
             EntityType.BLAZE, EntityType.ENDERMAN, EntityType.SNOW_GOLEM, EntityType.STRIDER
     );
 
-    @SuppressWarnings("unused")
+    private final FeatureConfiguration configuration;
+    private EnchantmentFeature enchantmentFeature;
+    private DifficultyProvider difficultyProvider;
+
     public VanillaEnvironmentDamageFeature(FeatureConfiguration configuration) {
-        this.enchantmentFeature = configuration.get(FeatureType.ENCHANTMENT);
-        this.difficultyProvider = configuration.get(FeatureType.DIFFICULTY);
+        this.configuration = configuration;
+        this.initDependencies();
     }
 
-    private final EnchantmentFeature enchantmentFeature;
-    private final DifficultyProvider difficultyProvider;
+    @Override
+    public void initDependencies() {
+        this.enchantmentFeature = this.configuration.get(FeatureType.ENCHANTMENT);
+        this.difficultyProvider = this.configuration.get(FeatureType.DIFFICULTY);
+    }
 
     public static void initPlayer(Player player, PlayerInitReason reason) {
         if (reason == PlayerInitReason.INSTANCE_CHANGE) return;
 
         player.setTag(AIR_SUPPLY, MAX_AIR_SUPPLY);
         player.setTag(FREEZE_TICKS, 0);
+        player.removeTag(FIRE_IMMUNITY);
     }
 
     @Override
@@ -118,9 +136,9 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
     }
 
     private void handlePlayerTick(Player player) {
-        this.handleExtinguishing(player);
         this.handleFireDamage(player);
         this.handleLavaDamage(player);
+        this.handleExtinguishing(player);
         this.handleVoidDamage(player);
         this.handleSuffocation(player);
         this.handleWorldBorderDamage(player);
@@ -133,9 +151,9 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
     }
 
     private void handleEntityTick(LivingEntity entity) {
-        this.handleExtinguishing(entity);
         this.handleFireDamage(entity);
         this.handleLavaDamage(entity);
+        this.handleExtinguishing(entity);
         this.handleVoidDamage(entity);
         this.handleSuffocation(entity);
         this.handleCrammingDamage(entity);
@@ -167,19 +185,30 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
             return;
         }
 
+        if (entity.isOnFire()) {
+            entity.removeTag(FIRE_IMMUNITY);
+
+            if ((entity.getFireTicks() + 1) % FIRE_DAMAGE_INTERVAL == 0 && !this.isInLava(entity)) {
+                entity.damage(DamageType.ON_FIRE, 1.0F);
+            }
+        }
+
         var fireBlock = this.findBlockInside(entity, block -> block.compare(Block.FIRE) || block.compare(Block.SOUL_FIRE));
 
         if (fireBlock != null) {
-            this.setFireTicks(entity, FIRE_IGNITE_TICKS);
+            var immunity = entity.getTag(FIRE_IMMUNITY);
+
+            if (immunity != null && immunity > 1) {
+                entity.setTag(FIRE_IMMUNITY, immunity - 1);
+                this.clearFreeze(entity);
+            } else {
+                this.setFireTicks(entity, FIRE_IGNITE_TICKS);
+            }
+
             var fireDamage = fireBlock.compare(Block.SOUL_FIRE) ? 2.0F : 1.0F;
             entity.damage(DamageType.IN_FIRE, fireDamage);
-            return;
-        }
-
-        if (!entity.isOnFire()) return;
-
-        if ((entity.getFireTicks() + 1) % FIRE_DAMAGE_INTERVAL == 0 && !this.isInLava(entity)) {
-            entity.damage(DamageType.ON_FIRE, 1.0F);
+        } else if (entity instanceof Player && !entity.isOnFire()) {
+            entity.setTag(FIRE_IMMUNITY, 20);
         }
     }
 
@@ -265,6 +294,15 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
         return !RegistryTags.contains(RegistryTags.LEAVES, block);
     }
 
+    public static int crammingLimit(Entity entity) {
+        var limit = entity.getTag(CRAMMING_LIMIT);
+        var instance = entity.getInstance();
+
+        if (limit == null && instance != null) limit = instance.getTag(CRAMMING_LIMIT);
+
+        return limit == null ? GameRule.MAX_ENTITY_CRAMMING.defaultValue() : limit;
+    }
+
     private void handleCrammingDamage(LivingEntity entity) {
         if (ThreadLocalRandom.current().nextInt(4) != 0) return;
 
@@ -274,26 +312,61 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
 
         var position = entity.getPosition();
         var boundingBox = entity.getBoundingBox();
-        var pushableEntities = instance.getEntities()
-                .stream()
-                .filter(nearbyEntity -> nearbyEntity != entity)
-                .filter(nearbyEntity -> boundingBox.intersectEntity(position, nearbyEntity))
-                .filter(this::isCrammingPushable)
-                .limit(DEFAULT_MAX_ENTITY_CRAMMING)
-                .count();
+        var limit = crammingLimit(entity);
 
-        if (pushableEntities > DEFAULT_MAX_ENTITY_CRAMMING - 1) {
-            entity.damage(DamageType.CRAMMING, 6.0F);
+        var team = entity.getTeam();
+        var rule = team == null ? CollisionRule.ALWAYS : team.getCollisionRule();
+
+        if (limit <= 0 || rule == CollisionRule.NEVER) return;
+
+        var tracker = instance.getEntityTracker();
+        var minimumX = CoordConversion.globalToChunk(position.x() + boundingBox.minX() - 8.0);
+        var maximumX = CoordConversion.globalToChunk(position.x() + boundingBox.maxX() + 8.0);
+        var minimumZ = CoordConversion.globalToChunk(position.z() + boundingBox.minZ() - 8.0);
+        var maximumZ = CoordConversion.globalToChunk(position.z() + boundingBox.maxZ() + 8.0);
+        var overlapping = 0;
+
+        for (var chunkX = minimumX; chunkX <= maximumX; chunkX++) {
+            for (var chunkZ = minimumZ; chunkZ <= maximumZ; chunkZ++) {
+                for (var candidate : tracker.chunkEntities(chunkX, chunkZ, EntityTracker.Target.ENTITIES)) {
+                    if (candidate == entity || !boundingBox.intersectEntity(position, candidate)) continue;
+
+                    if (!this.isCrammingPushable(candidate, team, rule, instance)) continue;
+
+                    if (++overlapping >= limit) {
+                        entity.damage(DamageType.CRAMMING, 6.0F);
+                        return;
+                    }
+                }
+            }
         }
     }
 
-    private boolean isCrammingPushable(Entity entity) {
-        if (!(entity instanceof LivingEntity livingEntity)) return false;
-        if (livingEntity.isDead() || livingEntity.isRemoved()) return false;
-        if (livingEntity.getVehicle() != null) return false;
-        if (livingEntity instanceof Player player && player.getGameMode() == GameMode.SPECTATOR) return false;
+    private boolean isCrammingPushable(Entity entity, @Nullable Team team, CollisionRule rule, Instance instance) {
+        if (entity.isRemoved() || entity.getVehicle() != null) return false;
 
-        return true;
+        if (entity instanceof Player player && player.getGameMode() == GameMode.SPECTATOR) return false;
+
+        var otherTeam = entity instanceof LivingEntity living ? living.getTeam() : null;
+        var otherRule = otherTeam == null ? CollisionRule.ALWAYS : otherTeam.getCollisionRule();
+        var excluded = team != null && team == otherTeam ? CollisionRule.PUSH_OWN_TEAM : CollisionRule.PUSH_OTHER_TEAMS;
+
+        if (otherRule == CollisionRule.NEVER || rule == excluded || otherRule == excluded) return false;
+
+        var metadata = entity.getEntityMeta();
+        var type = entity.getEntityType();
+
+        if (metadata instanceof BoatMeta || metadata instanceof AbstractMinecartMeta || type == EntityType.PARROT) return true;
+
+        if (metadata instanceof AbstractHorseMeta) return entity.getPassengers().isEmpty();
+
+        if (!(entity instanceof LivingEntity living) || living.isDead() || type == EntityType.ARMOR_STAND || type == EntityType.BAT) return false;
+
+        if (metadata instanceof CreakingMeta creaking && !creaking.canMove()) return false;
+
+        if (type == EntityType.WARDEN && (entity.getPose() == EntityPose.DIGGING || entity.getPose() == EntityPose.EMERGING)) return false;
+
+        return !BlockUtil.isClimbable(instance, entity.getPosition());
     }
 
     private void handleWorldBorderDamage(Player player) {
@@ -366,7 +439,7 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
         if (this.isEyeInWater(entity)) {
             var eyeBlock = instance.getBlock(
                     entity.getPosition().blockX(),
-                    (int) (entity.getPosition().y() + entity.getEyeHeight()),
+                    (int) Math.floor(entity.getPosition().y() + entity.getEyeHeight()),
                     entity.getPosition().blockZ()
             );
 
@@ -616,6 +689,8 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
         this.lowerWaterCauldron(instance, entity);
         entity.setFireTicks(0);
 
+        if (entity instanceof Player) entity.setTag(FIRE_IMMUNITY, 20);
+
         ViewUtil.viewersAndSelf(entity).playSound(Sound.sound(
                 SoundEvent.ENTITY_GENERIC_EXTINGUISH_FIRE, Sound.Source.NEUTRAL,
                 0.7F, 1.0F
@@ -625,9 +700,15 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
     private void setFireTicks(LivingEntity entity, int fireTicks) {
         var adjustedFireTicks = this.enchantmentFeature.getFireDuration(entity, fireTicks);
 
+        if (fireTicks == FIRE_IGNITE_TICKS && entity instanceof Player && !entity.hasTag(FIRE_IMMUNITY)) {
+            var increment = ThreadLocalRandom.current().nextInt(1, 3);
+            adjustedFireTicks = Math.max(adjustedFireTicks, entity.getFireTicks() + increment);
+        }
+
+        entity.removeTag(FIRE_IMMUNITY);
+
         if (entity.getFireTicks() < adjustedFireTicks) {
-            entity.setTag(VanillaEnchantmentFeature.FIRE_DURATION_ALREADY_SCALED, true);
-            entity.setFireTicks(adjustedFireTicks);
+            VanillaEnchantmentFeature.setScaledFireTicks(entity, adjustedFireTicks);
         }
 
         this.clearFreeze(entity);
@@ -767,18 +848,7 @@ public final class VanillaEnvironmentDamageFeature implements EnvironmentDamageF
 
         if (instance == null) return false;
 
-        var eyeBlockX = entity.getPosition().blockX();
-        var eyeBlockY = (int) Math.floor(entity.getPosition().y() + entity.getEyeHeight());
-        var eyeBlockZ = entity.getPosition().blockZ();
-        var eyeBlock = instance.getBlock(eyeBlockX, eyeBlockY, eyeBlockZ);
-
-        return this.isWaterFluidBlock(eyeBlock);
-    }
-
-    private boolean isWaterFluidBlock(Block block) {
-        return block.compare(Block.WATER)
-                || block.compare(Block.BUBBLE_COLUMN)
-                || "true".equals(block.getProperty("waterlogged"));
+        return FluidUtil.isEyeInWater(instance, entity.getPosition(), entity.getEyeHeight());
     }
 
     private boolean hasWaterBreathing(LivingEntity entity) {

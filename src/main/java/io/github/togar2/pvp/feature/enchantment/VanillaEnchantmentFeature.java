@@ -9,7 +9,6 @@ import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.utils.RegistryTags;
 import java.util.List;
 import net.minestom.server.MinecraftServer;
-import net.minestom.server.ServerFlag;
 import net.minestom.server.component.DataComponent;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.entity.Entity;
@@ -58,6 +57,16 @@ public class VanillaEnchantmentFeature implements EnchantmentFeature, Registrabl
         CombatEnchantments.registerAll();
     }
 
+    public static void setScaledFireTicks(LivingEntity entity, int ticks) {
+        entity.setTag(FIRE_DURATION_ALREADY_SCALED, true);
+
+        try {
+            entity.setFireTicks(ticks);
+        } finally {
+            entity.removeTag(FIRE_DURATION_ALREADY_SCALED);
+        }
+    }
+
     @Override
     public void init(EventNode<EntityInstanceEvent> node) {
         node.addListener(EntitySetFireEvent.class, event -> {
@@ -81,7 +90,7 @@ public class VanillaEnchantmentFeature implements EnchantmentFeature, Registrabl
 
     public static void forEachEnchantment(Iterable<ItemStack> stacks, BiConsumer<CombatEnchantment, Integer> consumer) {
         for (var itemStack : stacks) {
-            var enchantmentList = itemStack.get(DataComponents.ENCHANTMENTS);
+            var enchantmentList = itemStack.get(DataComponents.ENCHANTMENTS, EnchantmentList.EMPTY);
             var enchantments = enchantmentList.enchantments().keySet();
 
             for (var enchantment : enchantments) {
@@ -290,7 +299,7 @@ public class VanillaEnchantmentFeature implements EnchantmentFeature, Registrabl
 
     private int getProjectileIgniteTicks(EntityEffect effect, int level) {
         if (effect instanceof EntityEffect.Ignite ignite) {
-            return (int) Math.floor(ignite.duration().calc(level) * ServerFlag.SERVER_TICKS_PER_SECOND);
+            return (int) Math.floor(ignite.duration().calc(level) * MinecraftServer.TICK_PER_SECOND);
         }
 
         if (effect instanceof EntityEffect.AllOf allOf) {
