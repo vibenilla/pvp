@@ -1,37 +1,46 @@
 package io.github.togar2.pvp.feature.food;
 
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.cooldown.ItemCooldownFeature;
+import io.github.togar2.pvp.feature.item.VanillaItemDropFeature;
 import io.github.togar2.pvp.utils.PotionFlags;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.entity.Entity;
+import net.minestom.server.entity.EntityStatuses;
 import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.PlayerHand;
+import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.item.PlayerBeginItemUseEvent;
 import net.minestom.server.event.item.PlayerFinishItemUseEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
+import net.minestom.server.event.player.PlayerUseItemEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
+import net.minestom.server.item.ItemAnimation;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.item.component.Consumable;
 import net.minestom.server.item.component.ConsumeEffect;
-import net.minestom.server.item.component.ConsumeEffect.*;
-import net.minestom.server.item.component.Food;
-import net.minestom.server.item.component.SuspiciousStewEffects;
+import net.minestom.server.item.component.ConsumeEffect.ApplyEffects;
+import net.minestom.server.item.component.ConsumeEffect.ClearAllEffects;
+import net.minestom.server.item.component.ConsumeEffect.PlaySound;
+import net.minestom.server.item.component.ConsumeEffect.RemoveEffects;
+import net.minestom.server.item.component.ConsumeEffect.TeleportRandomly;
 import net.minestom.server.potion.CustomPotionEffect;
 import net.minestom.server.potion.Potion;
 import net.minestom.server.potion.PotionEffect;
 import net.minestom.server.potion.TimedPotion;
 import net.minestom.server.registry.HolderSet;
 import net.minestom.server.sound.SoundEvent;
-import org.jetbrains.annotations.Nullable;
+import net.minestom.server.tag.Tag;
+import net.minestom.server.utils.inventory.PlayerInventoryUtils;
 
 import java.util.List;
 import java.util.Objects;
@@ -49,6 +58,7 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
             FeatureType.ITEM_COOLDOWN
     );
 
+    private static final Tag<ItemStack> SINGLE_TICK = Tag.Transient("pvp:single_tick_consumable");
     private final FeatureConfiguration configuration;
 
     private ItemCooldownFeature itemCooldownFeature;
@@ -64,20 +74,41 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
 
     @Override
     public void init(EventNode<EntityInstanceEvent> node) {
-        node.addListener(PlayerBeginItemUseEvent.class, event -> {
-            if (!event.getItemStack().has(DataComponents.CONSUMABLE))
-                return;
-            @Nullable Food foodComponent = event.getItemStack().get(DataComponents.FOOD);
-            @Nullable Consumable consumableComponent = event.getItemStack().get(DataComponents.CONSUMABLE);
+        node.addListener(PlayerUseItemEvent.class, event -> {
+            var stack = event.getItemStack();
+            var consumable = stack.get(DataComponents.CONSUMABLE);
+            var player = event.getPlayer();
 
-            var alwaysEat = foodComponent == null || foodComponent.canAlwaysEat();
-            if (event.getPlayer().getGameMode() != GameMode.CREATIVE
-                    && !alwaysEat && event.getPlayer().getFood() == 20) {
+            if (consumable == null || consumable.consumeTicks() != 0 || player.isUsingItem()) return;
+
+            if (this.canConsume(player, stack)) {
+                EventDispatcher.call(new PlayerFinishItemUseEvent(player, event.getHand(), stack, 0L));
+            }
+
+            event.setCancelled(true);
+        });
+
+        node.addListener(PlayerBeginItemUseEvent.class, event -> {
+            var player = event.getPlayer();
+            var stack = event.getItemStack();
+            var consumable = stack.get(DataComponents.CONSUMABLE);
+            player.removeTag(SINGLE_TICK);
+
+            if (consumable == null) return;
+
+            if (!this.canConsume(player, stack)) {
                 event.setCancelled(true);
+                var slot = event.getHand() == PlayerHand.MAIN ? player.getHeldSlot() : PlayerInventoryUtils.OFFHAND_SLOT;
+                player.getInventory().sendSlotRefresh(slot, player.getItemInHand(event.getHand()));
                 return;
             }
 
-            if (consumableComponent != null) event.setItemUseDuration(consumableComponent.consumeTicks());
+            var compensation = CombatRule.OPTIMAL_EAT.on(player) ? CombatRule.latencyTicks(player) : 0;
+            var duration = Math.max(1, consumable.consumeTicks() - compensation);
+
+            if (duration == 1) player.setTag(SINGLE_TICK, stack);
+
+            event.setItemUseDuration(Math.max(1, duration - 1));
         });
 
         node.addListener(PlayerFinishItemUseEvent.class, event -> {
@@ -90,14 +121,33 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
 
         node.addListener(PlayerTickEvent.class, event -> {
             var player = event.getPlayer();
-            if (player.isSilent() || !player.isEating()) return;
+            var hand = player.getItemUseHand();
+            var singleTick = player.getTag(SINGLE_TICK);
+
+            if (singleTick != null) {
+                player.removeTag(SINGLE_TICK);
+
+                if (hand != null && singleTick.equals(player.getItemInHand(hand))) {
+                    EventDispatcher.call(new PlayerFinishItemUseEvent(player, hand, singleTick, 1L));
+                    player.triggerStatus((byte) EntityStatuses.Player.MARK_ITEM_FINISHED);
+                    player.refreshActiveHand(false, hand == PlayerHand.OFF, false);
+                    player.clearItemUse();
+                    return;
+                }
+            }
+
+            if (hand == null || player.isSilent()) return;
 
             this.tickEatingSounds(player);
         });
     }
 
+    private boolean canConsume(Player player, ItemStack stack) {
+        var food = stack.get(DataComponents.FOOD);
+        return food == null || food.canAlwaysEat() || player.getFood() < 20 || player.getGameMode() == GameMode.CREATIVE;
+    }
+
     protected void onFinishEating(Player player, ItemStack stack, PlayerHand hand) {
-        this.eat(player, stack);
 
         if (stack.has(DataComponents.USE_COOLDOWN)) {
             this.itemCooldownFeature.setCooldown(player, stack);
@@ -110,18 +160,19 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
 
         this.triggerEatingSound(player, consumable);
 
-        if (food != null) {
-            ViewUtil.viewersAndSelf(player).playSound(Sound.sound(
+        if (food != null && !player.isSilent()) {
+            if (consumable.sound() != null) {
+                player.getViewersAsAudience().playSound(Sound.sound(consumable.sound(), Sound.Source.PLAYER,
+                        1.0F, 1.0F + (random.nextFloat() - random.nextFloat()) * 0.4F), player);
+            }
+
+            player.getViewersAsAudience().playSound(Sound.sound(
                     SoundEvent.ENTITY_PLAYER_BURP, Sound.Source.PLAYER,
                     0.5F, random.nextFloat() * 0.1F + 0.9F
             ), player);
         }
 
-        var effectList = consumable.effects();
-
-        for (var effect : effectList) {
-            applyConsumeEffect(player, effect, random);
-        }
+        this.eat(player, stack);
 
         if (stack.has(DataComponents.SUSPICIOUS_STEW_EFFECTS)) {
             var effects = stack.get(DataComponents.SUSPICIOUS_STEW_EFFECTS);
@@ -129,6 +180,10 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
             for (var effect : effects.effects()) {
                 player.addEffect(new Potion(effect.id(), (byte) 0, effect.durationTicks(), PotionFlags.defaultFlags()));
             }
+        }
+
+        for (var effect : consumable.effects()) {
+            applyConsumeEffect(player, effect, random);
         }
 
         if (player.getGameMode() != GameMode.CREATIVE) {
@@ -139,7 +194,9 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
                     player.setItemInHand(hand, remainder);
                 } else {
                     player.setItemInHand(hand, stack.withAmount(stack.amount() - 1));
-                    player.getInventory().addItemStack(remainder);
+                    var leftover = VanillaItemDropFeature.insert(player, remainder);
+
+                    if (!leftover.isAir()) player.dropItem(leftover);
                 }
             } else {
                 player.setItemInHand(hand, stack.withAmount(stack.amount() - 1));
@@ -149,8 +206,8 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
 
     @Override
     public void addFood(Player player, int food, float saturation) {
-        player.setFood(Math.min(food + player.getFood(), 20));
-        player.setFoodSaturation(Math.min(player.getFoodSaturation() + saturation, player.getFood()));
+        player.setFood(Math.clamp((long) food + player.getFood(), 0, 20));
+        player.setFoodSaturation(Math.clamp(player.getFoodSaturation() + saturation, 0.0F, player.getFood()));
     }
 
     @Override
@@ -180,19 +237,20 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
         var usedTicks = player.getCurrentItemUseTime();
         var remainingUseTicks = useTime - usedTicks;
 
-        var canTrigger = component.consumeTicks() < 32 || remainingUseTicks <= useTime - 7;
-        var shouldTrigger = canTrigger && remainingUseTicks % 4 == 0;
-        if (!shouldTrigger) return;
+        if (usedTicks <= (int) (useTime * 0.21875F) || remainingUseTicks % 4L != 0L) return;
 
         this.triggerEatingSound(player, component);
     }
 
     protected void triggerEatingSound(Player player, Consumable consumable) {
+        if (player.isSilent() || consumable.sound() == null) return;
+
         var random = ThreadLocalRandom.current();
+        var drinking = consumable.animation() == ItemAnimation.DRINK;
         player.getViewersAsAudience().playSound(Sound.sound(
                 consumable.sound(), Sound.Source.PLAYER,
-                0.5F + 0.5F * random.nextInt(2),
-                (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F
+                drinking || random.nextBoolean() ? 0.5F : 1.0F,
+                drinking ? 0.9F + random.nextFloat() * 0.1F : (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F
         ), player);
     }
 
@@ -216,6 +274,7 @@ public class VanillaFoodFeature implements FoodFeature, RegistrableFeature {
                     .map(TimedPotion::potion)
                     .map(Potion::effect)
                     .filter(potion -> potionEffects.contains(PotionEffect.staticRegistry(), potion))
+                    .toList()
                     .forEach(entity::removeEffect);
             case ClearAllEffects ignored -> entity.clearEffects();
             case TeleportRandomly(float diameter, boolean _) -> ChorusFruitUtil.tryChorusTeleport(entity, diameter);

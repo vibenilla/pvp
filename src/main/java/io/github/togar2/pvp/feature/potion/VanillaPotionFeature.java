@@ -8,17 +8,16 @@ import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.effect.EffectFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.food.FoodFeature;
-import io.github.togar2.pvp.potion.effect.CombatPotionEffect;
+import io.github.togar2.pvp.feature.food.VanillaFoodFeature;
 import io.github.togar2.pvp.potion.effect.CombatPotionEffects;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
 import net.minestom.server.component.DataComponents;
-import net.minestom.server.coordinate.Pos;
-import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.EventNode;
+import net.minestom.server.event.item.PlayerBeginItemUseEvent;
 import net.minestom.server.event.item.PlayerFinishItemUseEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.player.PlayerUseItemEvent;
@@ -28,7 +27,6 @@ import net.minestom.server.item.Material;
 import net.minestom.server.potion.Potion;
 import net.minestom.server.sound.SoundEvent;
 
-import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -36,145 +34,113 @@ import java.util.concurrent.ThreadLocalRandom;
  * Vanilla implementation of {@link PotionFeature}
  */
 public class VanillaPotionFeature implements PotionFeature, RegistrableFeature {
-	public static final DefinedFeature<VanillaPotionFeature> DEFINED = new DefinedFeature<>(
-			FeatureType.POTION, VanillaPotionFeature::new,
-			FeatureType.EFFECT, FeatureType.EXHAUSTION, FeatureType.FOOD
-	);
+    public static final DefinedFeature<VanillaPotionFeature> DEFINED = new DefinedFeature<>(
+            FeatureType.POTION, VanillaPotionFeature::new,
+            FeatureType.EFFECT, FeatureType.EXHAUSTION, FeatureType.FOOD, FeatureType.PLAYER_STATE, FeatureType.ITEM_COOLDOWN
+    );
 
-	private static final int USE_TICKS = 32;
+    private final FeatureConfiguration configuration;
+    private EffectFeature effectFeature;
+    private ExhaustionFeature exhaustionFeature;
+    private FoodFeature foodFeature;
 
-	private final FeatureConfiguration configuration;
+    public VanillaPotionFeature(FeatureConfiguration configuration) {
+        this.configuration = configuration;
+    }
 
-	private EffectFeature effectFeature;
-	private ExhaustionFeature exhaustionFeature;
-	private FoodFeature foodFeature;
+    @Override
+    public int getPriority() {
+        return -1;
+    }
 
-	public VanillaPotionFeature(FeatureConfiguration configuration) {
-		this.configuration = configuration;
-	}
+    @Override
+    public void initDependencies() {
+        this.effectFeature = this.configuration.get(FeatureType.EFFECT);
+        this.exhaustionFeature = this.configuration.get(FeatureType.EXHAUSTION);
+        this.foodFeature = this.configuration.get(FeatureType.FOOD);
+    }
 
-	@Override
-	public void initDependencies() {
-		this.effectFeature = this.configuration.get(FeatureType.EFFECT);
-		this.exhaustionFeature = this.configuration.get(FeatureType.EXHAUSTION);
-		this.foodFeature = this.configuration.get(FeatureType.FOOD);
-	}
+    @Override
+    public void init(EventNode<EntityInstanceEvent> node) {
+        node.addListener(PlayerFinishItemUseEvent.class, event -> {
+            var stack = event.getItemStack();
+            var contents = stack.get(DataComponents.POTION_CONTENTS);
 
-	@Override
-	public void init(EventNode<EntityInstanceEvent> node) {
-		node.addListener(PlayerUseItemEvent.class, event -> {
-			if (event.getItemStack().material() == Material.POTION) {
-				event.setItemUseTime(USE_TICKS); // Potion use time is always 32 ticks
-			}
-		});
+            if (contents == null || !stack.has(DataComponents.CONSUMABLE)) {
+                return;
+            }
 
-		node.addListener(PlayerFinishItemUseEvent.class, event -> {
-			if (event.getItemStack().material() != Material.POTION) return;
+            var player = event.getPlayer();
+            var scale = stack.get(DataComponents.POTION_DURATION_SCALE, 1.0F);
 
-			Player player = event.getPlayer();
-			ItemStack stack = event.getItemStack();
+            for (var potion : this.effectFeature.getAllPotions(contents)) {
+                var effect = CombatPotionEffects.get(potion.effect());
 
-            this.triggerDrinkingSound(player);
+                if (effect.isInstant()) {
+                    effect.applyInstantEffect(player, player, player, potion.amplifier(), 1.0, this.exhaustionFeature, this.foodFeature);
+                } else {
+                    var duration = potion.duration();
 
-			List<Potion> potions = this.effectFeature.getAllPotions(stack.get(DataComponents.POTION_CONTENTS));
+                    if (duration != Potion.INFINITE_DURATION && duration != 0) {
+                        duration = Math.max(1, (int) Math.floor(duration * scale));
+                    }
 
-			// Apply the potions
-			for (Potion potion : potions) {
-				CombatPotionEffect combatPotionEffect = CombatPotionEffects.get(potion.effect());
+                    player.addEffect(new Potion(potion.effect(), potion.amplifier(), duration, potion.flags()));
+                }
+            }
+        });
 
-				if (combatPotionEffect.isInstant()) {
-					combatPotionEffect.applyInstantEffect(player, player, player, potion.amplifier(),
-							1.0, this.exhaustionFeature, this.foodFeature);
-				} else {
-					player.addEffect(potion);
-				}
-			}
+        if (this.foodFeature == FoodFeature.NO_OP) {
+            var drinking = EventNode.event("pvp:drinking", ENTITY_INSTANCE_FILTER, this::isDrinkEvent);
+            var consumption = new VanillaFoodFeature(this.configuration);
+            consumption.initDependencies();
+            consumption.init(drinking);
+            node.addChild(drinking);
+        }
 
-			if (player.getGameMode() != GameMode.CREATIVE) {
-				ItemStack remainder = stack.get(DataComponents.USE_REMAINDER);
+        node.addListener(PlayerUseItemEvent.class, event -> {
+            var stack = event.getItemStack();
+            var lingering = stack.material() == Material.LINGERING_POTION;
 
-				if (remainder != null && !remainder.isAir()) {
-					if (stack.amount() == 1) {
-						player.setItemInHand(event.getHand(), remainder);
-					} else {
-						player.setItemInHand(event.getHand(), stack.withAmount(stack.amount() - 1));
-						player.getInventory().addItemStack(remainder);
-					}
-				} else {
-					player.setItemInHand(event.getHand(), stack.withAmount(stack.amount() - 1));
-				}
-			}
-		});
+            if (event.isCancelled() || (!lingering && stack.material() != Material.SPLASH_POTION)) {
+                return;
+            }
 
-		node.addListener(PlayerTickEvent.class, event -> {
-			Player player = event.getPlayer();
-			if (player.isSilent() || !player.isEating()) return;
+            var player = event.getPlayer();
+            var sound = lingering ? SoundEvent.ENTITY_LINGERING_POTION_THROW : SoundEvent.ENTITY_SPLASH_POTION_THROW;
+            var source = lingering ? Sound.Source.NEUTRAL : Sound.Source.PLAYER;
+            var pitch = 0.4F / (ThreadLocalRandom.current().nextFloat() * 0.4F + 0.8F);
+            ViewUtil.viewersAndSelf(player).playSound(Sound.sound(sound, source, 0.5F, pitch), player);
+            this.throwPotion(player, stack, event.getHand(), lingering);
+        });
+    }
 
-            this.tickDrinkingSounds(player);
-		});
+    protected void throwPotion(Player player, ItemStack stack, PlayerHand hand, boolean lingering) {
+        var thrownPotion = new ThrownPotion(player, this.effectFeature, lingering);
+        thrownPotion.setItem(stack.withAmount(1));
+        var position = player.getPosition().add(0.0, player.getEyeHeight() - 0.1F, 0.0);
+        thrownPotion.shootFromRotation(position.pitch(), position.yaw(), -20.0F, 0.5, 1.0);
+        var movement = this.configuration.get(FeatureType.PLAYER_STATE).getKnownMovement(player);
+        thrownPotion.setVelocity(thrownPotion.getVelocity().add(movement.x(), player.isOnGround() ? 0.0 : movement.y(), movement.z()));
+        thrownPotion.setInstance(Objects.requireNonNull(player.getInstance()), position.withView(thrownPotion.getPosition()));
 
-		node.addListener(PlayerUseItemEvent.class, event -> {
-			if (event.getItemStack().material() != Material.SPLASH_POTION) return;
+        if (player.getGameMode() != GameMode.CREATIVE) {
+            player.setItemInHand(hand, stack.withAmount(stack.amount() - 1));
+        }
+    }
 
-			ThreadLocalRandom random = ThreadLocalRandom.current();
-			ViewUtil.viewersAndSelf(event.getPlayer()).playSound(Sound.sound(
-					SoundEvent.ENTITY_SPLASH_POTION_THROW, Sound.Source.PLAYER,
-					0.5f, 0.4f / (random.nextFloat() * 0.4f + 0.8f)
-			), event.getPlayer());
-
-            this.throwPotion(event.getPlayer(), event.getItemStack(), event.getHand(), false);
-		});
-
-		node.addListener(PlayerUseItemEvent.class, event -> {
-			if (event.getItemStack().material() != Material.LINGERING_POTION) return;
-
-			ThreadLocalRandom random = ThreadLocalRandom.current();
-			ViewUtil.viewersAndSelf(event.getPlayer()).playSound(Sound.sound(
-					SoundEvent.ENTITY_LINGERING_POTION_THROW, Sound.Source.NEUTRAL,
-					0.5f, 0.4f / (random.nextFloat() * 0.4f + 0.8f)
-			), event.getPlayer());
-
-            this.throwPotion(event.getPlayer(), event.getItemStack(), event.getHand(), true);
-		});
-	}
-
-	protected void throwPotion(Player player, ItemStack stack, PlayerHand hand, boolean lingering) {
-		ThrownPotion thrownPotion = new ThrownPotion(player, this.effectFeature, lingering);
-		thrownPotion.setItem(stack);
-
-		Pos position = player.getPosition().add(0, player.getEyeHeight(), 0);
-		thrownPotion.shootFromRotation(position.pitch(), position.yaw(), -20, 0.5, 1.0);
-		thrownPotion.setInstance(Objects.requireNonNull(player.getInstance()), position.withView(thrownPotion.getPosition()));
-
-		Vec playerVel = player.getVelocity();
-		thrownPotion.setVelocity(thrownPotion.getVelocity().add(playerVel.x(),
-				player.isOnGround() ? 0.0 : playerVel.y(), playerVel.z()));
-
-		if (player.getGameMode() != GameMode.CREATIVE) {
-			player.setItemInHand(hand, stack.withAmount(stack.amount() - 1));
-		}
-	}
-
-	protected void tickDrinkingSounds(Player player) {
-		ItemStack stack = player.getItemInHand(Objects.requireNonNull(player.getItemUseHand()));
-		if (stack.material() != Material.POTION) return;
-
-		long usedTicks = player.getCurrentItemUseTime();
-		long remainingUseTicks = USE_TICKS - usedTicks;
-
-		boolean canTrigger = remainingUseTicks <= USE_TICKS - 7;
-		boolean shouldTrigger = canTrigger && remainingUseTicks % 4 == 0;
-		if (!shouldTrigger) return;
-
-        this.triggerDrinkingSound(player);
-	}
-
-	protected void triggerDrinkingSound(Player player) {
-		ThreadLocalRandom random = ThreadLocalRandom.current();
-
-		player.getViewersAsAudience().playSound(Sound.sound(
-				SoundEvent.ENTITY_GENERIC_DRINK, Sound.Source.PLAYER,
-				0.5f, random.nextFloat() * 0.1f + 0.9f
-		), player);
-	}
+    private boolean isDrinkEvent(EntityInstanceEvent event) {
+        var stack = switch (event) {
+            case PlayerUseItemEvent use -> use.getItemStack();
+            case PlayerBeginItemUseEvent begin -> begin.getItemStack();
+            case PlayerFinishItemUseEvent finish -> finish.getItemStack();
+            case PlayerTickEvent tick -> {
+                var player = tick.getPlayer();
+                var hand = player.getItemUseHand();
+                yield hand == null ? ItemStack.AIR : player.getItemInHand(hand);
+            }
+            default -> ItemStack.AIR;
+        };
+        return stack.has(DataComponents.CONSUMABLE) && stack.has(DataComponents.POTION_CONTENTS);
+    }
 }
