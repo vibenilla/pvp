@@ -7,6 +7,8 @@ import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
+import io.github.togar2.pvp.feature.damage.VanillaDamageFeature;
+import io.github.togar2.pvp.feature.environment.VanillaEnvironmentDamageFeature;
 import io.github.togar2.pvp.feature.explosion.VanillaExplosionSupplier;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.food.FoodFeature;
@@ -16,16 +18,14 @@ import io.github.togar2.pvp.potion.item.CombatPotionType;
 import io.github.togar2.pvp.potion.item.CombatPotionTypes;
 import io.github.togar2.pvp.utils.CombatVersion;
 import io.github.togar2.pvp.utils.EffectUtil;
+import io.github.togar2.pvp.utils.EntityUtil;
 import io.github.togar2.pvp.utils.PotionFlags;
-import io.github.togar2.pvp.utils.ViewUtil;
+import io.github.togar2.pvp.utils.ProjectileUtil;
 import net.kyori.adventure.sound.Sound;
 import net.kyori.adventure.util.RGBLike;
 import net.minestom.server.MinecraftServer;
-import net.minestom.server.ServerFlag;
 import net.minestom.server.coordinate.BlockVec;
-import net.minestom.server.coordinate.Point;
 import net.minestom.server.coordinate.Pos;
-import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.GameMode;
@@ -44,7 +44,6 @@ import net.minestom.server.event.entity.EntityTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.instance.gamerule.GameRule;
-import net.minestom.server.network.packet.server.play.ParticlePacket;
 import net.minestom.server.item.component.PotionContents;
 import net.minestom.server.particle.Particle;
 import net.minestom.server.potion.Potion;
@@ -54,7 +53,7 @@ import net.minestom.server.potion.TimedPotion;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.tag.Tag;
 import net.minestom.server.worldevent.WorldEvent;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
@@ -66,7 +65,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaEffectFeature> DEFINED = new DefinedFeature<>(
             FeatureType.EFFECT, VanillaEffectFeature::new,
-            FeatureType.EXHAUSTION, FeatureType.FOOD, FeatureType.VERSION
+            FeatureType.EXHAUSTION, FeatureType.FOOD, FeatureType.VERSION, FeatureType.FALL
     );
 
     public static final Tag<Map<PotionEffect, Integer>> DURATION_LEFT = Tag.Transient("effectDurationLeft");
@@ -74,8 +73,6 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
     public static final Tag<Set<PotionEffect>> INTERNAL_EFFECT_UPDATES = Tag.Transient("internalEffectUpdates");
     public static final Tag<Map<PotionEffect, HiddenPotion>> HIDDEN_EFFECTS = Tag.Transient("hiddenEffects");
     public static final int DEFAULT_POTION_COLOR = 0xff385dc6;
-    private static final double WIND_CHARGED_MIN_POWER = 3.0;
-    private static final double WIND_CHARGED_RANDOM_POWER = 2.0;
     private static final int OOZING_SLIME_COUNT = 2;
     private static final int OOZING_SLIME_SIZE = 2;
     private static final int OOZING_SLIME_CHECK_RADIUS = 2;
@@ -83,9 +80,9 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
     private static final int WEAVING_RADIUS = 1;
     private static final int WEAVING_LEVEL_EVENT = 3018;
     private static final double BLOCK_EVENT_DISTANCE = 64.0;
-    private static final double INFESTED_CHANCE = 0.1;
-    private static final double INFESTED_VELOCITY_SCALE = 0.3;
-    private static final double INFESTED_VERTICAL_VELOCITY_SCALE = 1.5;
+    private static final float INFESTED_CHANCE = 0.1F;
+    private static final float INFESTED_VELOCITY_SCALE = 0.3F;
+    private static final float INFESTED_VERTICAL_VELOCITY_SCALE = 1.5F;
 
     private final FeatureConfiguration configuration;
 
@@ -123,12 +120,12 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         node.addListener(EntityDamageEvent.class, event -> {
             var entity = event.getEntity();
 
-            if (!entity.hasEffect(PotionEffect.INFESTED)) return;
-
-            var previousLastDamage = entity.getLastDamageSource();
+            if (!entity.hasEffect(PotionEffect.INFESTED) || VanillaDamageFeature.isDeferredDelivery(event.getDamage())) {
+                return;
+            }
 
             entity.scheduler().scheduleNextProcess(() -> {
-                if (entity.isRemoved() || entity.getLastDamageSource() == previousLastDamage) return;
+                if (event.isCancelled() || entity.isRemoved()) return;
 
                 this.spawnInfestedSilverfish(entity);
             });
@@ -138,26 +135,29 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
             if (!(event.getEntity() instanceof LivingEntity entity)) return;
             var potionMap = this.getDurationLeftMap(entity);
 
-            for (var potion : entity.getActiveEffects()) {
-                potionMap.putIfAbsent(potion.potion().effect(), potion.potion().duration() - 1);
-                var durationLeft = potionMap.get(potion.potion().effect());
+            for (var timedPotion : entity.getActiveEffects()) {
+                var potion = timedPotion.potion();
+                var infinite = potion.duration() == Potion.INFINITE_DURATION;
+                var elapsed = (int) (entity.getAliveTicks() - timedPotion.startingTicks());
+                var remaining = infinite ? Potion.INFINITE_DURATION : Math.max(0, potion.duration() - elapsed);
+                potionMap.put(potion.effect(), remaining);
 
-                if (durationLeft > 0) {
-                    var combatPotionEffect = CombatPotionEffects.get(potion.potion().effect());
-                    var amplifier = potion.potion().amplifier();
+                if (elapsed <= 0 || (!infinite && elapsed > potion.duration())) {
+                    continue;
+                }
 
-                    if (combatPotionEffect.canApplyUpdateEffect(durationLeft, amplifier)) {
-                        combatPotionEffect.applyUpdateEffect(entity, amplifier, this.exhaustionFeature, this.foodFeature);
-                    }
+                var tick = infinite ? (int) entity.getAliveTicks() : remaining + 1;
+                var effect = CombatPotionEffects.get(potion.effect());
 
-                    potionMap.put(potion.potion().effect(), durationLeft - 1);
+                if (effect.canApplyUpdateEffect(tick, potion.amplifier())) {
+                    effect.applyUpdateEffect(entity, potion.amplifier(), this.exhaustionFeature, this.foodFeature);
                 }
             }
 
             this.tickHiddenPotions(entity);
 
-            if (entity instanceof Player player && player.hasEffect(PotionEffect.ABSORPTION) && player.getAdditionalHearts() <= 0) {
-                player.removeEffect(PotionEffect.ABSORPTION);
+            if (entity.hasEffect(PotionEffect.ABSORPTION) && EntityUtil.getAbsorption(entity) <= 0.0F) {
+                entity.removeEffect(PotionEffect.ABSORPTION);
             }
 
             if (potionMap.size() != entity.getActiveEffects().size()) {
@@ -197,8 +197,7 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
                 }
 
                 var potionMap = this.getDurationLeftMap(entity);
-                var infinite = potion.duration() == Potion.INFINITE_DURATION;
-                potionMap.put(potion.effect(), infinite ? Integer.MAX_VALUE : potion.duration());
+                potionMap.putIfAbsent(potion.effect(), potion.duration());
 
                 var combatPotionEffect = CombatPotionEffects.get(potion.effect());
                 combatPotionEffect.onApplied(entity, potion.amplifier(), this.version);
@@ -210,13 +209,33 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         node.addListener(EntityPotionRemoveEvent.class, event -> {
             if (!(event.getEntity() instanceof LivingEntity entity)) return;
 
-            if (this.getReplacingEffects(entity).contains(event.getPotion().effect())) {
+            var potion = event.getPotion();
+            var effect = potion.effect();
+            var durations = entity.getTag(DURATION_LEFT);
+
+            if (durations != null) {
+                durations.remove(effect);
+            }
+
+            if (this.getReplacingEffects(entity).remove(effect)) {
                 return;
             }
 
-            var combatPotionEffect = CombatPotionEffects.get(event.getPotion().effect());
-            combatPotionEffect.onRemoved(entity, event.getPotion().amplifier(), this.version);
-            this.promoteHiddenPotion(entity, event.getPotion().effect());
+            var active = entity.getEffect(effect);
+            var depleted = effect == PotionEffect.ABSORPTION && EntityUtil.getAbsorption(entity) <= 0.0F;
+            var expired = !depleted && active != null && active.potion() == potion && potion.duration() != Potion.INFINITE_DURATION
+                    && entity.getAliveTicks() - active.startingTicks() >= potion.duration();
+            var hidden = entity.getTag(HIDDEN_EFFECTS);
+
+            if (!expired && hidden != null) {
+                hidden.remove(effect);
+            }
+
+            CombatPotionEffects.get(effect).onRemoved(entity, potion.amplifier(), this.version);
+
+            if (expired) {
+                this.promoteHiddenPotion(entity, effect);
+            }
 
             entity.scheduler().scheduleNextTick(() -> this.updatePotionVisibility(entity));
         });
@@ -297,7 +316,7 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         }
 
         if (activeChanged) {
-            this.replaceActivePotion(entity, activePotion);
+            this.replaceActivePotion(entity, activePotion, currentTimedPotion);
         }
 
         return true;
@@ -385,18 +404,20 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         return new HiddenPotion(potion, nextHiddenPotion);
     }
 
-    private void replaceActivePotion(LivingEntity entity, Potion potion) {
-        var replacingEffects = this.getReplacingEffects(entity);
-        var internalEffectUpdates = this.getInternalEffectUpdates(entity);
-        replacingEffects.add(potion.effect());
-        internalEffectUpdates.add(potion.effect());
-
+    private void replaceActivePotion(LivingEntity entity, Potion potion, @Nullable TimedPotion previous) {
         entity.scheduler().scheduleNextProcess(() -> {
-            entity.addEffect(potion);
-            entity.scheduler().scheduleNextProcess(() -> {
-                replacingEffects.remove(potion.effect());
-                internalEffectUpdates.remove(potion.effect());
-            });
+            if (entity.isDead() || entity.getEffect(potion.effect()) != previous) {
+                return;
+            }
+
+            var updates = this.getInternalEffectUpdates(entity);
+            updates.add(potion.effect());
+
+            try {
+                entity.addEffect(potion);
+            } finally {
+                updates.remove(potion.effect());
+            }
         });
     }
 
@@ -405,7 +426,7 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         if (hiddenEffects == null) return -1;
 
         var hiddenPotion = hiddenEffects.get(potionEffect);
-        return hiddenPotion == null ? -1 : hiddenPotion.potion().amplifier();
+        return hiddenPotion == null || hiddenPotion.potion().duration() == 0 ? -1 : hiddenPotion.potion().amplifier();
     }
 
     private void promoteHiddenPotion(LivingEntity entity, PotionEffect potionEffect) {
@@ -423,7 +444,7 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
             hiddenEffects.put(potionEffect, hiddenPotion.hiddenPotion());
         }
 
-        this.replaceActivePotion(entity, hiddenPotion.potion());
+        this.replaceActivePotion(entity, hiddenPotion.potion(), null);
     }
 
     private boolean isImmuneToPotion(LivingEntity entity, PotionEffect potionEffect) {
@@ -450,67 +471,8 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
 
         var random = ThreadLocalRandom.current();
         var position = entity.getPosition().add(0.0, entity.getBoundingBox().height() / 2.0F, 0.0);
-        var power = WIND_CHARGED_MIN_POWER + random.nextDouble(WIND_CHARGED_RANDOM_POWER);
-
-        entity.sendPacketToViewersAndSelf(new ParticlePacket(
-                Particle.GUST_EMITTER_SMALL, false, false,
-                position.x(), position.y(), position.z(),
-                0.0F, 0.0F, 0.0F,
-                0.0F, 1
-        ));
-        entity.sendPacketToViewersAndSelf(new ParticlePacket(
-                Particle.GUST_EMITTER_LARGE, false, false,
-                position.x(), position.y(), position.z(),
-                0.0F, 0.0F, 0.0F,
-                0.0F, 1
-        ));
-        ViewUtil.viewersAndSelf(entity).playSound(Sound.sound(
-                SoundEvent.ENTITY_BREEZE_WIND_BURST,
-                entity instanceof Player ? Sound.Source.PLAYER : Sound.Source.HOSTILE,
-                1.0F, 1.0F
-        ), entity);
-
-        var radius = power * 2.0;
-
-        for (var nearbyEntity : instance.getNearbyEntities(position, radius)) {
-            if (nearbyEntity == entity) {
-                continue;
-            }
-
-            this.applyWindChargedKnockback(position, radius, nearbyEntity);
-        }
-    }
-
-    private void applyWindChargedKnockback(Point position, double radius, Entity nearbyEntity) {
-        if (nearbyEntity instanceof Player player && !this.shouldApplyWindChargedKnockback(player)) {
-            return;
-        }
-
-        var originY = nearbyEntity.getPosition().y() + nearbyEntity.getEyeHeight();
-        var origin = new Vec(nearbyEntity.getPosition().x(), originY, nearbyEntity.getPosition().z());
-        var direction = origin.sub(position.asVec());
-        var distance = direction.length();
-
-        if (distance <= 0.0 || distance > radius) {
-            return;
-        }
-
-        var exposure = VanillaExplosionSupplier.getExposure(position, nearbyEntity);
-        var knockback = (1.0 - distance / radius) * exposure;
-
-        if (nearbyEntity instanceof LivingEntity nearbyLiving) {
-            knockback *= 1.0 - nearbyLiving.getAttributeValue(Attribute.EXPLOSION_KNOCKBACK_RESISTANCE);
-        }
-
-        var knockbackVector = direction.normalize().mul(knockback);
-        var velocity = nearbyEntity.getVelocity();
-
-        nearbyEntity.setVelocity(velocity.add(knockbackVector.mul(ServerFlag.SERVER_TICKS_PER_SECOND)));
-    }
-
-    private boolean shouldApplyWindChargedKnockback(Player player) {
-        return player.getGameMode() != GameMode.SPECTATOR
-                && (player.getGameMode() != GameMode.CREATIVE || !player.isFlying());
+        var power = 3.0F + random.nextFloat() * 2.0F;
+        VanillaExplosionSupplier.windBurst(instance, entity, position, power, 1.0F, this.configuration.get(FeatureType.FALL));
     }
 
     private void spawnOozingSlimes(LivingEntity entity) {
@@ -520,8 +482,9 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
 
         if (instance == null) return;
 
-        var maxEntityCramming = this.getMaxEntityCramming();
-        var nearbySlimes = maxEntityCramming < 1 ? 0 : instance.getNearbyEntities(entity.getPosition(), OOZING_SLIME_CHECK_RADIUS).stream()
+        var maxEntityCramming = VanillaEnvironmentDamageFeature.crammingLimit(entity);
+        var area = ProjectileUtil.inflate(ProjectileUtil.bounds(entity.getBoundingBox(), entity.getPosition()), OOZING_SLIME_CHECK_RADIUS);
+        var nearbySlimes = maxEntityCramming < 1 ? 0 : EntityUtil.intersecting(instance, area, entity).stream()
                 .filter(nearbyEntity -> nearbyEntity.getEntityType() == EntityType.SLIME)
                 .limit(maxEntityCramming)
                 .count();
@@ -529,7 +492,11 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
         var random = ThreadLocalRandom.current();
 
         for (var slimeNumber = 0; slimeNumber < spawnCount; slimeNumber++) {
-            var slime = new Entity(EntityType.SLIME);
+            var slime = new LivingEntity(EntityType.SLIME);
+            slime.getAttribute(Attribute.MAX_HEALTH).setBaseValue(OOZING_SLIME_SIZE * OOZING_SLIME_SIZE);
+            slime.getAttribute(Attribute.MOVEMENT_SPEED).setBaseValue(0.2F + 0.1F * OOZING_SLIME_SIZE);
+            slime.getAttribute(Attribute.ATTACK_DAMAGE).setBaseValue(OOZING_SLIME_SIZE);
+            slime.setHealth((float) slime.getAttributeValue(Attribute.MAX_HEALTH));
 
             if (slime.getEntityMeta() instanceof SlimeMeta slimeMeta) {
                 slimeMeta.setSize(OOZING_SLIME_SIZE);
@@ -593,31 +560,31 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
 
         var random = ThreadLocalRandom.current();
 
-        if (random.nextDouble() > INFESTED_CHANCE) return;
+        if (random.nextFloat() > INFESTED_CHANCE) return;
 
         var spawnCount = random.nextInt(1, 3);
         var position = entity.getPosition();
 
         for (var silverfishNumber = 0; silverfishNumber < spawnCount; silverfishNumber++) {
-            var silverfish = new Entity(EntityType.SILVERFISH);
-            var randomAngle = random.nextDouble(-Math.PI / 2.0, Math.PI / 2.0);
+            var silverfish = new LivingEntity(EntityType.SILVERFISH);
+            silverfish.getAttribute(Attribute.MAX_HEALTH).setBaseValue(8.0);
+            silverfish.getAttribute(Attribute.MOVEMENT_SPEED).setBaseValue(0.25);
+            silverfish.getAttribute(Attribute.ATTACK_DAMAGE).setBaseValue(1.0);
+            silverfish.setHealth((float) silverfish.getAttributeValue(Attribute.MAX_HEALTH));
+            var randomAngle = (random.nextFloat() - 0.5F) * (float) Math.PI;
             var velocity = position.direction()
                     .mul(INFESTED_VELOCITY_SCALE)
                     .mul(1.0, INFESTED_VERTICAL_VELOCITY_SCALE, 1.0)
                     .rotateAroundY(randomAngle);
 
-            silverfish.setVelocity(velocity.mul(ServerFlag.SERVER_TICKS_PER_SECOND));
+            silverfish.setVelocity(velocity.mul(MinecraftServer.TICK_PER_SECOND));
             silverfish.setInstance(instance, new Pos(position.x(), position.y() + entity.getBoundingBox().height() / 2.0, position.z(), random.nextFloat(360.0F), 0.0F));
-            entity.getViewersAsAudience().playSound(Sound.sound(
+            instance.playSoundExcept(null, Sound.sound(
                     SoundEvent.ENTITY_SILVERFISH_HURT,
                     Sound.Source.HOSTILE,
                     1.0F, 1.0F
-            ), silverfish);
+            ), silverfish.getPosition());
         }
-    }
-
-    private int getMaxEntityCramming() {
-        return GameRule.MAX_ENTITY_CRAMMING.defaultValue();
     }
 
     private boolean canWeavingPlaceCobwebs(LivingEntity entity) {
