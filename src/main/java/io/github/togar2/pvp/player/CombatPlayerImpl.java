@@ -16,12 +16,14 @@ import io.github.togar2.pvp.collision.PhysicsResult;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Player;
+import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.MetadataDef;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.entity.EntityVelocityEvent;
 import net.minestom.server.instance.block.Block;
+import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.SendablePacket;
 import net.minestom.server.network.packet.server.play.EntityMetaDataPacket;
 import net.minestom.server.network.player.GameProfile;
@@ -39,6 +41,8 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     private static final ThreadLocal<LinkedHashSet<CombatPlayerImpl>> PACKET_UPDATES = new ThreadLocal<>();
 
     private volatile int deathTicks;
+    private boolean swappingSlot;
+    private @Nullable ItemStack appliedMainHand;
     private long nextPositionUpdate;
     private boolean positionPending;
     private boolean processingPackets;
@@ -50,6 +54,28 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     public CombatPlayerImpl(PlayerConnection playerConnection, GameProfile profile) {
         super(playerConnection, profile);
         this.stuckSpeedMultiplier = Vec.ZERO;
+    }
+
+    @Override
+    public void refreshHeldSlot(byte slot) {
+        this.swappingSlot = CombatRule.ATTRIBUTE_SWAP.on(this);
+
+        try {
+            super.refreshHeldSlot(slot);
+        } finally {
+            this.swappingSlot = false;
+        }
+    }
+
+    @Override
+    public void updateEquipmentAttributes(ItemStack previous, ItemStack current, EquipmentSlot slot) {
+        if (slot == EquipmentSlot.MAIN_HAND && (this.swappingSlot || this.appliedMainHand != null)) {
+            if (this.appliedMainHand == null) this.appliedMainHand = previous;
+
+            return;
+        }
+
+        super.updateEquipmentAttributes(previous, current, slot);
     }
 
     @Override
@@ -192,6 +218,14 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
 
     private void finishPacketQueue() {
         AcceptedMovement.finish(this);
+
+        if (this.isRemoved() || this.appliedMainHand == null) return;
+
+        var previous = this.appliedMainHand;
+        var current = this.getItemInMainHand();
+        this.appliedMainHand = null;
+
+        if (!previous.equals(current)) super.updateEquipmentAttributes(previous, current, EquipmentSlot.MAIN_HAND);
     }
 
     @Override

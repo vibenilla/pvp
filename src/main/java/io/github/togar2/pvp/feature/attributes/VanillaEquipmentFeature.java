@@ -1,6 +1,7 @@
 package io.github.togar2.pvp.feature.attributes;
 
 import io.github.togar2.pvp.enchantment.EnchantmentAttributes;
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
@@ -13,14 +14,19 @@ import net.minestom.server.entity.EquipmentSlot;
 import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
+import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.inventory.InventoryPreClickEvent;
 import net.minestom.server.event.item.EntityEquipEvent;
 import net.minestom.server.event.player.PlayerChangeHeldSlotEvent;
+import net.minestom.server.event.player.PlayerPacketEvent;
+import net.minestom.server.event.player.PlayerSwapItemEvent;
+import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
 import net.minestom.server.inventory.click.Click;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.enchant.EffectComponent;
+import net.minestom.server.tag.Tag;
 import net.minestom.server.utils.inventory.PlayerInventoryUtils;
 import org.jspecify.annotations.Nullable;
 
@@ -30,6 +36,9 @@ import java.util.List;
  * Vanilla implementation of {@link EquipmentFeature}
  */
 public class VanillaEquipmentFeature implements EquipmentFeature, RegistrableFeature {
+    private static final Tag<ItemStack> APPLIED_MAIN_HAND = Tag.Transient("appliedMainHandEnchantments");
+    private static final Tag<PlayerSwapItemEvent> HAND_SWAP = Tag.Transient("pvp:pendingHandSwap");
+    private static final Tag<PlayerChangeHeldSlotEvent> SLOT_CHANGE = Tag.Transient("pvp:pendingEnchantmentSwap");
     public static final DefinedFeature<VanillaEquipmentFeature> DEFINED = new DefinedFeature<>(
             FeatureType.EQUIPMENT, VanillaEquipmentFeature::new
     );
@@ -41,12 +50,53 @@ public class VanillaEquipmentFeature implements EquipmentFeature, RegistrableFea
     public void init(EventNode<EntityInstanceEvent> node) {
         node.addListener(InventoryPreClickEvent.class, this::onInventoryPreClick);
         node.addListener(EntityEquipEvent.class, this::onEquip);
-        node.addListener(PlayerChangeHeldSlotEvent.class, event -> {
-            var entity = event.getPlayer();
-            var oldItem = entity.getEquipment(EquipmentSlot.MAIN_HAND);
-            var newItem = event.getPlayer().getInventory().getItemStack(event.getNewSlot());
-            EnchantmentAttributes.updateEquipmentAttributes(entity, oldItem, newItem, EquipmentSlot.MAIN_HAND);
+        node.addListener(PlayerSwapItemEvent.class, event -> {
+            var player = event.getPlayer();
+
+            if (player.getItemUseHand() != null) player.setTag(HAND_SWAP, event);
         });
+        node.addListener(PlayerChangeHeldSlotEvent.class, event -> {
+            var player = event.getPlayer();
+
+            if (!CombatRule.ATTRIBUTE_SWAP.on(player)) player.setTag(SLOT_CHANGE, event);
+        });
+        node.addListener(PlayerPacketEvent.class, event -> this.finishSwap(event.getPlayer()));
+        node.addListener(PlayerTickEvent.class, event -> {
+            var player = event.getPlayer();
+            this.finishSwap(player);
+            this.updateMainHand(player, player.getItemInMainHand());
+        });
+    }
+
+    private void finishSwap(Player player) {
+        var swap = player.getTag(HAND_SWAP);
+
+        if (swap != null) {
+            player.removeTag(HAND_SWAP);
+            var hand = player.getItemUseHand();
+
+            if (!swap.isCancelled() && hand != null) {
+                player.refreshActiveHand(false, hand == PlayerHand.OFF, false);
+                player.clearItemUse();
+            }
+        }
+
+        var change = player.getTag(SLOT_CHANGE);
+
+        if (change != null) {
+            player.removeTag(SLOT_CHANGE);
+
+            if (!change.isCancelled()) this.updateMainHand(player, player.getItemInMainHand());
+        }
+    }
+
+    private void updateMainHand(Player player, ItemStack current) {
+        var previous = player.getTag(APPLIED_MAIN_HAND);
+
+        if (current.equals(previous)) return;
+
+        EnchantmentAttributes.updateEquipmentAttributes(player, previous == null ? ItemStack.AIR : previous, current, EquipmentSlot.MAIN_HAND);
+        player.setTag(APPLIED_MAIN_HAND, current);
     }
 
     private void onInventoryPreClick(InventoryPreClickEvent event) {
@@ -159,7 +209,14 @@ public class VanillaEquipmentFeature implements EquipmentFeature, RegistrableFea
         if (!(event.getEntity() instanceof LivingEntity entity)) return;
 
         var slot = event.getSlot();
-        EnchantmentAttributes.updateEquipmentAttributes(entity, entity.getEquipment(slot), event.getEquippedItem(), slot);
+
+        if (entity instanceof Player player && slot == EquipmentSlot.MAIN_HAND) {
+            if (!CombatRule.ATTRIBUTE_SWAP.on(player)) {
+                this.updateMainHand(player, event.getEquippedItem());
+            }
+        } else {
+            EnchantmentAttributes.updateEquipmentAttributes(entity, entity.getEquipment(slot), event.getEquippedItem(), slot);
+        }
 
         this.playEquipSound(entity, entity.getEquipment(slot), event.getEquippedItem(), slot);
     }
