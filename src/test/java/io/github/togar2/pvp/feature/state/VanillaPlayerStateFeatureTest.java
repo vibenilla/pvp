@@ -3,7 +3,6 @@ package io.github.togar2.pvp.feature.state;
 import io.github.togar2.pvp.feature.CombatFeatures;
 import io.github.togar2.pvp.feature.FeatureType;
 import net.minestom.server.MinecraftServer;
-import net.minestom.server.ServerFlag;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.GameMode;
@@ -15,6 +14,7 @@ import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.network.packet.client.play.ClientPlayerPositionPacket;
 import net.minestom.server.network.packet.client.play.ClientTeleportConfirmPacket;
+import net.minestom.server.network.packet.client.play.ClientTickEndPacket;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
@@ -38,7 +38,7 @@ public final class VanillaPlayerStateFeatureTest {
             var player = env.createPlayer(instance, new Pos(8.0, 40.0, 8.0));
             player.setGameMode(GameMode.SURVIVAL);
             this.confirmTeleport(player);
-            var tps = ServerFlag.SERVER_TICKS_PER_SECOND;
+            var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
 
             for (var tick = 1; tick <= 3; tick++) {
                 this.move(player, new Pos(8.0 + 0.28 * tick, 40.0, 8.0), true);
@@ -46,7 +46,7 @@ public final class VanillaPlayerStateFeatureTest {
             }
 
             var knownMovement = featureSet.get(FeatureType.PLAYER_STATE).getKnownMovement(player);
-            assertEquals(0.28 * tps, knownMovement.x(), 1.0E-6);
+            assertEquals(0.28 * ticksPerSecond, knownMovement.x(), 1.0E-6);
             assertEquals(0.0, knownMovement.z(), 1.0E-6);
 
             player.setItemInMainHand(ItemStack.of(Material.ENDER_PEARL));
@@ -55,9 +55,12 @@ public final class VanillaPlayerStateFeatureTest {
             var pearl = instance.getEntities().stream()
                     .filter(entity -> entity.getEntityType() == EntityType.ENDER_PEARL)
                     .findFirst().orElseThrow();
-            assertTrue(pearl.getVelocity().x() > 0.28 * tps - 1.5, "pearl velocity " + pearl.getVelocity());
+            assertTrue(pearl.getVelocity().x() > 0.28 * ticksPerSecond - 1.5, "pearl velocity " + pearl.getVelocity());
 
             env.tick();
+            assertEquals(knownMovement, featureSet.get(FeatureType.PLAYER_STATE).getKnownMovement(player));
+            player.addPacketToQueue(new ClientTickEndPacket());
+            player.interpretPacketQueue();
             assertEquals(0.0, featureSet.get(FeatureType.PLAYER_STATE).getKnownMovement(player).x(), 1.0E-6);
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
@@ -71,6 +74,7 @@ public final class VanillaPlayerStateFeatureTest {
 
     private void move(Player player, Pos position, boolean onGround) {
         player.addPacketToQueue(new ClientPlayerPositionPacket(position, onGround, false));
+        player.addPacketToQueue(new ClientTickEndPacket());
         player.interpretPacketQueue();
     }
 }

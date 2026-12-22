@@ -9,6 +9,7 @@ import net.minestom.server.entity.Player;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.network.packet.client.play.ClientPlayerPositionPacket;
 import net.minestom.server.network.packet.client.play.ClientTeleportConfirmPacket;
+import net.minestom.server.network.packet.client.play.ClientTickEndPacket;
 import net.minestom.server.network.packet.server.play.EntitySoundEffectPacket;
 import net.minestom.server.network.packet.server.play.EntityStatusPacket;
 import net.minestom.server.instance.block.Block;
@@ -269,6 +270,7 @@ public final class VanillaFallFeatureTest {
 
     private void move(Player player, Pos position, boolean onGround) {
         player.addPacketToQueue(new ClientPlayerPositionPacket(position, onGround, false));
+        player.addPacketToQueue(new ClientTickEndPacket());
         player.interpretPacketQueue();
     }
 }
