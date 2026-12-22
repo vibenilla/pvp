@@ -13,7 +13,7 @@ import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.*;
@@ -154,7 +154,7 @@ public class VanillaBowFeature implements BowFeature, RegistrableFeature {
     }
 
     protected double getBowPower(long ticks) {
-        var seconds = ticks / (double) ServerFlag.SERVER_TICKS_PER_SECOND;
+        var seconds = ticks / (double) MinecraftServer.TICK_PER_SECOND;
         var power = (seconds * seconds + seconds * 2.0) / 3.0;
         if (power > 1) {
             power = 1;
@@ -165,7 +165,7 @@ public class VanillaBowFeature implements BowFeature, RegistrableFeature {
 
     protected AbstractArrow createArrow(ItemStack stack, @Nullable Entity shooter) {
         if (stack.material() == Material.SPECTRAL_ARROW) {
-            return new SpectralArrow(shooter, this.enchantmentFeature);
+            return new SpectralArrow(shooter, this.enchantmentFeature, stack);
         } else {
             var arrow = new Arrow(shooter, this.effectFeature, this.enchantmentFeature);
             arrow.setItemStack(stack);
