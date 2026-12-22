@@ -35,8 +35,10 @@ import java.util.LinkedHashSet;
 import java.util.function.Function;
 
 public class CombatPlayerImpl extends Player implements CombatPlayer {
+    private static final int DEATH_DURATION = 20;
     private static final ThreadLocal<LinkedHashSet<CombatPlayerImpl>> PACKET_UPDATES = new ThreadLocal<>();
 
+    private volatile int deathTicks;
     private long nextPositionUpdate;
     private boolean positionPending;
     private boolean processingPackets;
@@ -58,12 +60,40 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
 
         if (this.onGround && this.isFlyingWithElytra()) super.refreshOnGround(true);
 
+        if (this.isDead()) {
+            if (this.deathTicks < DEATH_DURATION && ++this.deathTicks == DEATH_DURATION) {
+                this.triggerStatus((byte) 60);
+                this.getViewers().forEach(this::updateOldViewer);
+            }
+        } else if (this.deathTicks > 0) {
+            this.restoreBody();
+        }
+
         if (this.positionPending && !this.isDead() && (this.getAliveTicks() >= this.nextPositionUpdate
                 || CombatRule.POSITION_SYNC_EVERY_TICK.on(this))) {
             var previous = this.previousPosition;
             this.refreshPosition(this.position, false, true);
             this.previousPosition = previous;
         }
+    }
+
+    @Override
+    public void updateNewViewer(Player player) {
+        if (this.deathTicks < DEATH_DURATION) super.updateNewViewer(player);
+    }
+
+    @Override
+    public void respawn() {
+        super.respawn();
+
+        if (!this.isDead()) this.restoreBody();
+    }
+
+    private void restoreBody() {
+        var hidden = this.deathTicks == DEATH_DURATION;
+        this.deathTicks = 0;
+
+        if (hidden) this.getViewers().forEach(this::updateNewViewer);
     }
 
     @Override
