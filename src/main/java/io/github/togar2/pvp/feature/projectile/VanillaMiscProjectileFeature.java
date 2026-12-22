@@ -1,6 +1,12 @@
 package io.github.togar2.pvp.feature.projectile;
 
-import io.github.togar2.pvp.entity.projectile.*;
+import io.github.togar2.pvp.entity.projectile.CustomEntityProjectile;
+import io.github.togar2.pvp.entity.projectile.FireworkRocket;
+import io.github.togar2.pvp.entity.projectile.ItemHoldingProjectile;
+import io.github.togar2.pvp.entity.projectile.Snowball;
+import io.github.togar2.pvp.entity.projectile.ThrownEgg;
+import io.github.togar2.pvp.entity.projectile.ThrownEnderpearl;
+import io.github.togar2.pvp.entity.projectile.WindCharge;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
@@ -11,17 +17,12 @@ import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.utils.RegistryTags;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.coordinate.Pos;
-import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.GameMode;
-import net.minestom.server.entity.Player;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.player.PlayerUseItemOnBlockEvent;
 import net.minestom.server.event.player.PlayerUseItemEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
-import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
-import net.minestom.server.item.MaterialTags;
 import net.minestom.server.sound.SoundEvent;
 
 import java.util.Objects;
@@ -33,7 +34,7 @@ import java.util.concurrent.ThreadLocalRandom;
 public class VanillaMiscProjectileFeature implements MiscProjectileFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaMiscProjectileFeature> DEFINED = new DefinedFeature<>(
             FeatureType.MISC_PROJECTILE, VanillaMiscProjectileFeature::new,
-            FeatureType.ITEM_COOLDOWN, FeatureType.FALL, FeatureType.PLAYER_STATE
+            FeatureType.ITEM_COOLDOWN, FeatureType.FALL, FeatureType.PLAYER_STATE, FeatureType.ENCHANTMENT
     );
 
     private final FeatureConfiguration configuration;
@@ -63,45 +64,42 @@ public class VanillaMiscProjectileFeature implements MiscProjectileFeature, Regi
             this.useFireworkRocketOnBlock(event);
         });
 
-		node.addListener(PlayerUseItemEvent.class, event -> {
-			Material material = event.getItemStack().material();
-			if (material == Material.FIREWORK_ROCKET
-					&& event.getPlayer().isFlyingWithElytra()) {
-				this.useFireworkRocket(event);
-				return;
-			}
-
-			if (material != Material.SNOWBALL
-					&& !isEgg(material)
-					&& material != Material.ENDER_PEARL
-					&& material != Material.WIND_CHARGE)
-				return;
-
+        node.addListener(PlayerUseItemEvent.class, event -> {
             var player = event.getPlayer();
             var stack = event.getItemStack();
+            var material = stack.material();
 
-			boolean snowball = material == Material.SNOWBALL;
-			boolean enderpearl = material == Material.ENDER_PEARL;
-			boolean windCharge = material == Material.WIND_CHARGE;
+            if (player.getGameMode() == GameMode.SPECTATOR) return;
+
+            if (material == Material.FIREWORK_ROCKET && player.isFlyingWithElytra()) {
+                this.useFireworkRocket(event);
+                return;
+            }
+
+            var snowball = material == Material.SNOWBALL;
+            var enderpearl = material == Material.ENDER_PEARL;
+            var windCharge = material == Material.WIND_CHARGE;
+
+            if (!snowball && !enderpearl && !windCharge && !this.isEgg(material)) return;
 
             SoundEvent soundEvent;
             CustomEntityProjectile projectile;
             if (snowball) {
                 soundEvent = SoundEvent.ENTITY_SNOWBALL_THROW;
-                projectile = new Snowball(player);
+                projectile = new Snowball(player, this.configuration.get(FeatureType.ENCHANTMENT));
             } else if (enderpearl) {
                 soundEvent = SoundEvent.ENTITY_ENDER_PEARL_THROW;
                 projectile = new ThrownEnderpearl(player, this.fallFeature);
             } else if (windCharge) {
                 soundEvent = SoundEvent.ENTITY_WIND_CHARGE_THROW;
-                projectile = new WindCharge(player, this.fallFeature);
+                projectile = new WindCharge(player, this.fallFeature, this.configuration.get(FeatureType.ENCHANTMENT));
             } else {
                 soundEvent = SoundEvent.ENTITY_EGG_THROW;
                 projectile = new ThrownEgg(player);
             }
 
             if (projectile instanceof ItemHoldingProjectile itemHoldingProjectile) {
-                itemHoldingProjectile.setItem(stack);
+                itemHoldingProjectile.setItem(stack.withAmount(1));
             }
 
             var random = ThreadLocalRandom.current();
@@ -115,14 +113,11 @@ public class VanillaMiscProjectileFeature implements MiscProjectileFeature, Regi
                 this.itemCooldownFeature.setCooldown(player, stack);
             }
 
-            var position = player.getPosition().add(0, player.getEyeHeight() - 0.1, 0);
-            projectile.shootFromRotation(position.pitch(), position.yaw(), 0, 1.5, 1.0);
-
-            var playerVel = this.playerStateFeature.getKnownMovement(player);
-            projectile.setVelocity(projectile.getVelocity().add(playerVel.x(),
-                    player.isOnGround() ? 0.0 : playerVel.y(), playerVel.z()));
-            projectile.setInstance(Objects.requireNonNull(player.getInstance()), position.withView(projectile.getPosition()))
-                    .thenRun(() -> projectile.setVelocity(projectile.getVelocity()));
+            var position = player.getPosition().add(0.0, player.getEyeHeight() - (windCharge ? 0.0 : 0.1), 0.0);
+            projectile.shootFromRotation(position.pitch(), position.yaw(), 0.0F, 1.5, 1.0);
+            var movement = this.playerStateFeature.getKnownMovement(player);
+            projectile.setVelocity(projectile.getVelocity().add(player.isOnGround() ? movement.withY(0.0) : movement));
+            projectile.setInstance(Objects.requireNonNull(player.getInstance()), position.withView(projectile.getPosition()));
 
             if (player.getGameMode() != GameMode.CREATIVE) {
                 player.setItemInHand(event.getHand(), stack.withAmount(stack.amount() - 1));
@@ -157,7 +152,7 @@ public class VanillaMiscProjectileFeature implements MiscProjectileFeature, Regi
         }
     }
 
-	private boolean isEgg(Material material) {
-		return RegistryTags.contains(RegistryTags.EGGS, material);
-	}
+    private boolean isEgg(Material material) {
+        return RegistryTags.contains(RegistryTags.EGGS, material);
+    }
 }

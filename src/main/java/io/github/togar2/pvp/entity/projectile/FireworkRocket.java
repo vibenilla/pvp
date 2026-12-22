@@ -1,10 +1,11 @@
 package io.github.togar2.pvp.entity.projectile;
 
-import io.github.togar2.pvp.feature.explosion.VanillaExplosionSupplier;
+import io.github.togar2.pvp.utils.ChunkBlockGetter;
+import io.github.togar2.pvp.utils.ProjectileUtil;
 import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.collision.Aerodynamics;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
@@ -13,10 +14,12 @@ import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.LivingEntity;
+import net.minestom.server.entity.MainHand;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.entity.metadata.projectile.FireworkRocketMeta;
+import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.item.component.FireworkExplosion;
@@ -38,6 +41,7 @@ public final class FireworkRocket extends CustomEntityProjectile {
     private int lifetime;
     private ItemStack itemStack;
     private LivingEntity attachedToEntity;
+    private boolean exploded;
 
     public FireworkRocket(@Nullable Entity shooter, ItemStack itemStack, boolean shotAtAngle) {
         super(shooter, EntityType.FIREWORK_ROCKET);
@@ -61,7 +65,7 @@ public final class FireworkRocket extends CustomEntityProjectile {
                 0.002297 * (random.nextDouble() - random.nextDouble()),
                 0.05,
                 0.002297 * (random.nextDouble() - random.nextDouble())
-        ).mul(ServerFlag.SERVER_TICKS_PER_SECOND));
+        ).mul(MinecraftServer.TICK_PER_SECOND));
 
         var meta = (FireworkRocketMeta) this.getEntityMeta();
         meta.setShooter(null);
@@ -78,10 +82,6 @@ public final class FireworkRocket extends CustomEntityProjectile {
 
     @Override
     public void update(long time) {
-        if (this.attachedToEntity != null) {
-            this.updateAttachedRocket();
-        }
-
         super.update(time);
 
         if (this.life == 0 && !this.isSilent()) {
@@ -100,13 +100,14 @@ public final class FireworkRocket extends CustomEntityProjectile {
 
     @Override
     protected void movementTick() {
-        if (this.attachedToEntity != null
-                && !this.attachedToEntity.isRemoved()
-                && !this.attachedToEntity.isDead()) {
+        if (this.instance.isInVoid(this.position)) {
+            this.discard();
             return;
         }
 
-        if (!this.shotAtAngle) {
+        if (this.attachedToEntity != null) this.updateAttachedRocket();
+
+        if (this.attachedToEntity == null && !this.shotAtAngle) {
             var previousResult = this.getPreviousPhysicsResult();
             var horizontalCollision = previousResult != null
                     && (previousResult.collisionX() || previousResult.collisionZ());
@@ -114,10 +115,11 @@ public final class FireworkRocket extends CustomEntityProjectile {
 
             this.velocity = this.velocity
                     .mul(horizontalAcceleration, 1.0, horizontalAcceleration)
-                    .add(0.0, VERTICAL_ACCELERATION * ServerFlag.SERVER_TICKS_PER_SECOND, 0.0);
+                    .add(0.0, VERTICAL_ACCELERATION * MinecraftServer.TICK_PER_SECOND, 0.0);
         }
 
-        super.movementTick();
+        var blocks = new ChunkBlockGetter(this.instance, this.currentChunk, Block.AIR);
+        this.movePhysicalProjectile(blocks, false, this.attachedToEntity != null, true);
     }
 
     private void updateAttachedRocket() {
@@ -126,8 +128,18 @@ public final class FireworkRocket extends CustomEntityProjectile {
             return;
         }
 
+        var position = this.attachedToEntity.getPosition();
+
         if (this.attachedToEntity.isFlyingWithElytra()) {
             var look = this.attachedToEntity.getPosition().direction();
+
+            if (this.attachedToEntity instanceof Player player) {
+                var offHand = player.getItemInOffHand().material() == Material.FIREWORK_ROCKET
+                        && player.getItemInMainHand().material() != Material.FIREWORK_ROCKET;
+                var rightHand = player.getPlayerMeta().getMainHand() == MainHand.RIGHT;
+                var yaw = position.yaw() + (rightHand != offHand ? 80.0F : -80.0F);
+                position = position.add(position.withView(yaw, 0.0F).direction().mul(0.5));
+            }
 
             if (this.attachedToEntity instanceof CombatPlayer custom) {
                 custom.setVelocityNoUpdate(velocity -> this.boost(velocity, look));
@@ -136,12 +148,12 @@ public final class FireworkRocket extends CustomEntityProjectile {
             }
         }
 
-        this.refreshPosition(this.attachedToEntity.getPosition());
+        this.refreshPosition(position);
         this.setVelocity(this.attachedToEntity.getVelocity());
     }
 
     private Vec boost(Vec velocity, Vec look) {
-        var ticksPerSecond = (double) ServerFlag.SERVER_TICKS_PER_SECOND;
+        var ticksPerSecond = (double) MinecraftServer.TICK_PER_SECOND;
 
         return velocity
                 .add(look.mul(0.1 * ticksPerSecond))
@@ -166,15 +178,13 @@ public final class FireworkRocket extends CustomEntityProjectile {
         return false;
     }
 
-    @Override
-    protected boolean canHit(Entity entity) {
-        return super.canHit(entity) && entity != this.getShooter();
-    }
-
     private void explode() {
+        if (this.exploded) return;
+
+        this.exploded = true;
         this.triggerStatus((byte) 17);
         this.dealExplosionDamage();
-        this.scheduler().scheduleNextProcess(this::remove);
+        this.discard();
     }
 
     private void dealExplosionDamage() {
@@ -194,12 +204,15 @@ public final class FireworkRocket extends CustomEntityProjectile {
         }
 
         var center = this.getPosition();
+
+        if (this.attachedToEntity != null) this.attachedToEntity.damage(damage);
+
         var radius = 5.0;
         var damageBox = new BoundingBox(radius * 2.0, radius * 2.0, radius * 2.0);
         var source = center.sub(0.0, radius, 0.0);
 
         for (var entity : instance.getEntities()) {
-            if (!(entity instanceof LivingEntity livingEntity)) {
+            if (entity == this.attachedToEntity || !(entity instanceof LivingEntity livingEntity)) {
                 continue;
             }
 
@@ -211,18 +224,19 @@ public final class FireworkRocket extends CustomEntityProjectile {
                 continue;
             }
 
-            damage.setAmount(damageAmount * (float) Math.sqrt((radius - this.getDistance(entity)) / radius));
-            livingEntity.damage(damage);
+            var amount = damageAmount * (float) Math.sqrt((radius - this.getDistance(entity)) / radius);
+            livingEntity.damage(new Damage(DamageType.FIREWORKS, this, Objects.requireNonNullElse(shooter, this), null, amount));
         }
     }
 
     private boolean canDamage(Point center, Entity entity) {
         var basePosition = entity.getPosition();
+        var blocks = new ChunkBlockGetter(this.instance, this.currentChunk, Block.AIR);
 
         for (var testStep = 0; testStep < 2; testStep++) {
             var targetPosition = basePosition.add(0.0, entity.getBoundingBox().height() * 0.5 * testStep, 0.0);
 
-            if (VanillaExplosionSupplier.noBlocking(entity.getInstance(), center, targetPosition)) {
+            if (ProjectileUtil.clipBlocks(blocks, center.asPos(), targetPosition) == null) {
                 return true;
             }
         }

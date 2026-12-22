@@ -153,4 +153,9 @@ public interface EnchantmentFeature extends CombatFeature {
     void onTargetDamaged(LivingEntity user, Entity target);
 
     void onTargetDamaged(LivingEntity user, Entity target, ItemStack weapon);
+
+    default void onProjectileHit(LivingEntity shooter, LivingEntity target, ItemStack weapon) {
+        this.onUserDamaged(target, shooter);
+        this.onTargetDamaged(shooter, target, weapon);
+    }
 }

@@ -1,15 +1,16 @@
 package io.github.togar2.pvp.entity.projectile;
 
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.fall.FallFeature;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
 import net.minestom.server.coordinate.Pos;
+import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EntityType;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.RelativeFlags;
-import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.entity.metadata.item.ThrownEnderPearlMeta;
 import net.minestom.server.item.ItemStack;
@@ -33,14 +34,15 @@ public class ThrownEnderpearl extends CustomEntityProjectile implements ItemHold
 
     private void teleportOwner() {
         var position = this.prevPos;
+        var impact = this.getPosition();
         var random = ThreadLocalRandom.current();
 
         for (var index = 0; index < 32; index++) {
             this.sendPacketToViewersAndSelf(new ParticlePacket(
                     Particle.PORTAL, false, false,
-                    position.x(), position.y() + random.nextDouble() * 2, position.z(),
+                    impact.x(), impact.y() + random.nextDouble() * 2.0, impact.z(),
                     (float) random.nextGaussian(), 0.0F, (float) random.nextGaussian(),
-                    0, 1
+                    1.0F, 0
             ));
         }
 
@@ -59,7 +61,8 @@ public class ThrownEnderpearl extends CustomEntityProjectile implements ItemHold
                     player.getVehicle().removePassenger(player);
                 }
 
-                player.teleport(position.withView(0.0F, 0.0F), null, RelativeFlags.VIEW);
+                var flags = CombatRule.OLD_PEARLS.on(player) ? RelativeFlags.VIEW : RelativeFlags.VIEW | RelativeFlags.DELTA_COORD;
+                player.teleport(position.withView(0.0F, 0.0F), Vec.ZERO, null, flags);
                 this.fallFeature.resetFallDistance(player);
                 this.fallFeature.clearCurrentImpulseContext(player);
 
@@ -67,7 +70,7 @@ public class ThrownEnderpearl extends CustomEntityProjectile implements ItemHold
                 this.playTeleportSound(position);
             }
         } else if (shooter != null) {
-            shooter.teleport(position);
+            shooter.teleport(position, Vec.ZERO);
 
             if (shooter instanceof LivingEntity livingShooter) {
                 this.fallFeature.resetFallDistance(livingShooter);
@@ -87,7 +90,7 @@ public class ThrownEnderpearl extends CustomEntityProjectile implements ItemHold
 
     @Override
     public boolean onHit(Entity entity) {
-        ((LivingEntity) entity).damage(new Damage(DamageType.THROWN, this, this.getShooter(), null, 0));
+        this.dealThrownDamage(entity, 0.0F);
 
         this.teleportOwner();
         return true;

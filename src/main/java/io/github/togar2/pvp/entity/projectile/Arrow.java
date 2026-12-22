@@ -36,7 +36,7 @@ public class Arrow extends AbstractArrow {
         var potionContents = this.itemStack.get(DataComponents.POTION_CONTENTS);
         if (this.isStuck() && this.stuckTime >= 600 && potionContents != null && !potionContents.equals(PotionContents.EMPTY)) {
             this.triggerStatus((byte) 0);
-            this.itemStack = DEFAULT_ARROW;
+            this.setItemStack(DEFAULT_ARROW);
         }
     }
 

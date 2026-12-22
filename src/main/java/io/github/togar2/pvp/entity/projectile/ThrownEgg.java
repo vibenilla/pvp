@@ -2,9 +2,6 @@ package io.github.togar2.pvp.entity.projectile;
 
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.EntityType;
-import net.minestom.server.entity.LivingEntity;
-import net.minestom.server.entity.damage.Damage;
-import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.entity.metadata.item.ThrownEggMeta;
 import net.minestom.server.item.ItemStack;
 import org.jetbrains.annotations.NotNull;
@@ -18,9 +15,8 @@ public class ThrownEgg extends CustomEntityProjectile implements ItemHoldingProj
 
     @Override
     public boolean onHit(Entity entity) {
-        this.triggerStatus((byte) 3); // Egg particles
-
-        ((LivingEntity) entity).damage(new Damage(DamageType.THROWN, this, this.getShooter(), null, 0));
+        this.dealThrownDamage(entity, 0.0F);
+        this.triggerStatus((byte) 3);
 
         return true;
     }

@@ -7,17 +7,19 @@ import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.entity.*;
+import net.minestom.server.entity.damage.Damage;
+import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.entity.metadata.item.LingeringPotionMeta;
 import net.minestom.server.entity.metadata.item.SplashPotionMeta;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.component.PotionContents;
-import net.minestom.server.potion.Potion;
 import net.minestom.server.potion.PotionType;
 import net.minestom.server.worldevent.WorldEvent;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
+import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
 
@@ -76,13 +78,8 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
 
         var position = this.getPosition();
 
-        var instantEffect = false;
-        for (var potion : potions) {
-            if (potion.effect().instantaneous()) {
-                instantEffect = true;
-                break;
-            }
-        }
+        var instantEffect = potionContents.potion() != null && this.effectFeature.getAllPotions(potionContents.potion(), List.of())
+                .stream().anyMatch(potion -> potion.effect().instantaneous());
 
         var effect = instantEffect ? WorldEvent.PARTICLES_INSTANT_POTION_SPLASH : WorldEvent.PARTICLES_SPELL_POTION_SPLASH;
         EffectUtil.sendNearby(
@@ -90,6 +87,12 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
                 position.blockY(), position.blockZ(), this.effectFeature.getPotionColor(potionContents),
                 64.0, false
         );
+
+        if (!this.isSilent()) {
+            var sound = instantEffect ? WorldEvent.SOUND_INSTANT_POTION_SPLASH : WorldEvent.SOUND_SPELL_POTION_SPLASH;
+            EffectUtil.sendNearby(Objects.requireNonNull(this.getInstance()), sound, position.blockX(),
+                    position.blockY(), position.blockZ(), 0, 64.0, false);
+        }
     }
 
     private void applyWaterSplash(@Nullable Entity hitEntity) {
@@ -106,10 +109,15 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
         }
 
         for (var entity : entities) {
-            if (!entity.isOnFire() || entity.isDead()) continue;
-            if (this.getDistanceSquared(entity) >= 16.0) continue;
+            if (entity.isDead() || this.getDistanceSquared(entity) >= 16.0) continue;
 
-            entity.setFireTicks(0);
+            var type = entity.getEntityType();
+
+            if (type == EntityType.BLAZE || type == EntityType.ENDERMAN || type == EntityType.SNOW_GOLEM || type == EntityType.STRIDER) {
+                entity.damage(new Damage(DamageType.INDIRECT_MAGIC, this, this.getShooter(), null, 1.0F));
+            }
+
+            if (entity.isOnFire() && !entity.isDead()) entity.setFireTicks(0);
         }
     }
 
@@ -166,16 +174,16 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
     private void dowseFireBlocks() {
         var instance = this.getInstance();
 
-        if (instance == null) return;
+        if (instance == null || this.blockHit == null) return;
 
-        var impactPosition = this.getPosition();
+        var impactPosition = this.blockHit.position().asPos().sub(this.blockHit.direction());
 
         this.dowseFire(impactPosition);
+        this.dowseFire(this.blockHit.position().asPos());
         this.dowseFire(impactPosition.add(1, 0, 0));
         this.dowseFire(impactPosition.add(-1, 0, 0));
         this.dowseFire(impactPosition.add(0, 0, 1));
         this.dowseFire(impactPosition.add(0, 0, -1));
-        this.dowseFire(impactPosition.add(0, 1, 0));
     }
 
     private void dowseFire(Pos position) {
@@ -194,8 +202,14 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
 
         if (!"true".equals(litProperty)) return;
 
-        if (block.compare(Block.CAMPFIRE) || block.compare(Block.SOUL_CAMPFIRE)
-                || block.key().value().contains("candle")) {
+        var campfire = block.compare(Block.CAMPFIRE) || block.compare(Block.SOUL_CAMPFIRE);
+
+        if (campfire) {
+            EffectUtil.sendNearby(instance, WorldEvent.SOUND_EXTINGUISH_FIRE, position.blockX(), position.blockY(),
+                    position.blockZ(), 0, 64.0, false);
+        }
+
+        if (campfire || block.key().value().contains("candle")) {
             instance.setBlock(position, block.withProperty("lit", "false"));
         }
     }

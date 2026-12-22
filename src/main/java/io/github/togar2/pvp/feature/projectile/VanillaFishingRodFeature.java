@@ -5,6 +5,7 @@ import java.util.concurrent.ThreadLocalRandom;
 
 import io.github.togar2.pvp.entity.projectile.FishingBobber;
 import io.github.togar2.pvp.events.FishingBobberRetrieveEvent;
+import io.github.togar2.pvp.feature.CombatRule;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
@@ -13,7 +14,7 @@ import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.utils.CombatVersion;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.EquipmentSlot;
@@ -94,7 +95,7 @@ public class VanillaFishingRodFeature implements FishingRodFeature, RegistrableF
 					bobber.remove();
 					return;
 				}
-				double spread = shootEvent.getSpread() * (this.version.legacy() ? 0.0075 : 0.0045);
+                var spread = CombatRule.PROJECTILE_ACCURACY.on(player) ? 0.0 : shootEvent.getSpread();
 
 				Pos playerPos = player.getPosition();
 				float playerPitch = playerPos.pitch();
@@ -105,7 +106,6 @@ public class VanillaFishingRodFeature implements FishingRodFeature, RegistrableF
 				double x = playerPos.x() - (double) xDir * 0.3D;
 				double y = playerPos.y() + player.getEyeHeight();
 				double z = playerPos.z() - (double) zDir * 0.3D;
-				bobber.setInstance(Objects.requireNonNull(player.getInstance()), new Pos(x, y, z));
 
 				Vec velocity;
 
@@ -121,12 +121,13 @@ public class VanillaFishingRodFeature implements FishingRodFeature, RegistrableF
 					double length = velocity.length();
 					double velocityMultiplier = 0.6D / length;
 					velocity = velocity.mul(
-							velocityMultiplier + this.triangle(random, 0.5D, 0.0103365D),
-							velocityMultiplier + this.triangle(random, 0.5D, 0.0103365D),
-							velocityMultiplier + this.triangle(random, 0.5D, 0.0103365D)
+                            velocityMultiplier + this.triangle(random, 0.5, 0.0103365 * spread),
+                            velocityMultiplier + this.triangle(random, 0.5, 0.0103365 * spread),
+                            velocityMultiplier + this.triangle(random, 0.5, 0.0103365 * spread)
 					);
 				} else {
-					double maxVelocity = 0.4F;
+                    spread *= 0.0075;
+                    var maxVelocity = 0.4F;
 					velocity = new Vec(
 							-Math.sin(playerYaw / 180.0F * (float) Math.PI)
 									* Math.cos(playerPitch / 180.0F * (float) Math.PI) * maxVelocity,
@@ -145,13 +146,17 @@ public class VanillaFishingRodFeature implements FishingRodFeature, RegistrableF
 							.mul(1.5);
 				}
 
-				var velocityScale = ServerFlag.SERVER_TICKS_PER_SECOND;
+                var velocityScale = MinecraftServer.TICK_PER_SECOND;
 
 				if (this.version.legacy()) {
 					velocityScale *= 0.75;
 				}
 
-				bobber.setVelocity(velocity.mul(velocityScale));
+                bobber.setVelocity(velocity.mul(velocityScale));
+                var yaw = (float) Math.toDegrees(Math.atan2(velocity.x(), velocity.z()));
+                var pitch = (float) Math.toDegrees(Math.atan2(velocity.y(), Math.hypot(velocity.x(), velocity.z())));
+                bobber.setView(yaw, pitch);
+                bobber.setInstance(Objects.requireNonNull(player.getInstance()), new Pos(x, y, z, yaw, pitch));
 			}
 		});
 	}

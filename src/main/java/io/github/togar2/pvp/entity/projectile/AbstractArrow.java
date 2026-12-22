@@ -1,13 +1,13 @@
 package io.github.togar2.pvp.entity.projectile;
 
-import io.github.togar2.pvp.entity.explosion.CrystalEntity;
 import io.github.togar2.pvp.events.PickupEntityEvent;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.enchantment.VanillaEnchantmentFeature;
 import io.github.togar2.pvp.utils.EntityUtil;
+import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import io.github.togar2.pvp.utils.FluidUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.*;
@@ -17,6 +17,7 @@ import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.entity.metadata.projectile.AbstractArrowMeta;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.instance.EntityTracker;
+import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.play.ChangeGameStatePacket;
 import net.minestom.server.network.packet.server.play.CollectItemPacket;
@@ -58,16 +59,30 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
     }
 
     @Override
-    public void update(long time) {
+    protected void movementTick() {
+        if (this.pickupDelay > 0) this.pickupDelay--;
+
+        if (this.isOnFire() && (FluidUtil.isInRain(this) || FluidUtil.isTouchingWater(this))) {
+            this.setFireTicksLeft(0);
+        }
+
         if (this.isStuck()) {
             this.stuckTime++;
+            this.tickRemoval();
+
+            if (this.isRemoved()) return;
+
+            this.applyBlockEffects(this.position, this.position, new ChunkBlockGetter(this.instance, this.currentChunk, Block.AIR));
         } else {
             this.stuckTime = 0;
         }
 
-        if (this.pickupDelay > 0) {
-            this.pickupDelay--;
-        }
+        super.movementTick();
+    }
+
+    @Override
+    public void update(long time) {
+        if (this.isRemoved()) return;
 
         if (this.fireTicksLeft > 0) {
             if (this.entityMeta.isOnFire()) {
@@ -93,7 +108,7 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
                         if (isRemoved() || !canBePickedUp(player))
                             return;
 
-                        if (player.getBoundingBox().expand(1, 0.5F, 1)
+                        if (player.getBoundingBox().growSymmetrically(1.0, 0.5, 1.0)
                                 .intersectEntity(player.getPosition(), this)) {
                             var event = new PickupEntityEvent(player, this);
                             EventDispatcher.callCancellable(event, () -> {
@@ -108,27 +123,27 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
                     });
         }
 
-        if (this.isOnFire()) {
-            var currentInstance = this.getInstance();
-
-            if (currentInstance != null && (FluidUtil.isTouchingWater(this) || FluidUtil.isInRain(this))) {
-                this.fireTicksLeft = 0;
-                this.entityMeta.setOnFire(false);
-            }
-        }
-
-        if (this.isStuck()) this.tickRemoval();
     }
 
     public void setFireTicksLeft(int fireTicksLeft) {
         this.fireTicksLeft = fireTicksLeft;
-        if (fireTicksLeft > 0) entityMeta.setOnFire(true);
+        this.entityMeta.setOnFire(fireTicksLeft > 0);
+    }
+
+    void applyFireContact(Block block) {
+        if (FluidUtil.isWater(block)) {
+            this.setFireTicksLeft(0);
+            return;
+        }
+
+        var duration = (FluidUtil.isLava(block) ? 15 : 8) * MinecraftServer.TICK_PER_SECOND;
+        this.setFireTicksLeft(Math.max(duration, this.fireTicksLeft));
     }
 
     protected void tickRemoval() {
         ticks++;
         if (ticks >= 1200) {
-            remove();
+            this.discard();
         }
     }
 
@@ -146,7 +161,7 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
 
     @Override
     protected boolean canHit(Entity entity) {
-        return (super.canHit(entity) || entity instanceof CrystalEntity) && !piercingIgnore.contains(entity.getEntityId());
+        return super.canHit(entity) && !this.piercingIgnore.contains(entity.getEntityId());
     }
 
     @Override
@@ -155,7 +170,7 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
 
         var random = ThreadLocalRandom.current();
 
-        var movementSpeed = getVelocity().length() / ServerFlag.SERVER_TICKS_PER_SECOND;
+        var movementSpeed = (float) (this.getVelocity().length() / MinecraftServer.TICK_PER_SECOND);
         var damage = (int) Math.ceil(Math.clamp(
                 movementSpeed * baseDamage, 0.0, 2.147483647E9));
 
@@ -168,8 +183,8 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
         }
 
         if (isCritical()) {
-            var randomDamage = random.nextInt(damage / 2 + 2);
-            damage = (int) Math.min(randomDamage + damage, 2147483647L);
+            var randomDamage = (long) random.nextInt(damage / 2 + 2);
+            damage = (int) Math.min(randomDamage + damage, Integer.MAX_VALUE);
         }
 
         damage = (int) Math.min(damage + this.damageBonus, 2.147483647E9);
@@ -182,31 +197,15 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
         );
         var position = this.getPosition();
 
-        if (entity instanceof CrystalEntity crystal) {
-            if (crystal.damage(damageObj)) {
-                if (!isSilent()) {
-                    getViewersAsAudience().playSound(Sound.sound(
-                            getSound(), Sound.Source.NEUTRAL,
-                            1.0F, 1.2F / (random.nextFloat() * 0.2F + 0.9F)
-                    ), position.x(), position.y(), position.z());
-                }
+        var previousFire = entity instanceof LivingEntity target ? target.getFireTicks() : 0;
 
-                return getPiercingLevel() <= 0;
-            } else {
-                setVelocity(getVelocity().mul(-0.5 * 0.2));
-
-                return false;
-            }
+        if (this.isOnFire() && entity instanceof LivingEntity target) {
+            this.setFireTicks(target, 5 * MinecraftServer.TICK_PER_SECOND);
         }
 
-        if (!(entity instanceof LivingEntity living)) return false;
+        var damaged = this.damageTarget(entity, damageObj);
 
-        if (living.damage(damageObj)) {
-            if (entity.getEntityType() == EntityType.ENDERMAN) return false;
-
-            if (isOnFire()) {
-                this.setFireTicks(living, 5 * ServerFlag.SERVER_TICKS_PER_SECOND);
-            }
+        if (damaged && entity instanceof LivingEntity living) {
 
             if (getPiercingLevel() <= 0) {
                 living.setArrowCount(living.getArrowCount() + 1);
@@ -214,20 +213,19 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
 
             if (knockback > 0) {
                 var knockbackResistance = Math.max(0.0, 1.0 - living.getAttributeValue(Attribute.KNOCKBACK_RESISTANCE));
-                var horizontal = this.getVelocity()
-                        .mul(1, 0, 1)
-                        .normalize().mul(knockback * 0.6 * knockbackResistance);
+                var direction = this.getVelocity().withY(0.0).div(MinecraftServer.TICK_PER_SECOND);
+                var horizontal = direction.length() < 1.0E-4 ? Vec.ZERO
+                        : direction.normalize().mul(this.knockback * 0.6 * knockbackResistance);
 
                 if (horizontal.lengthSquared() > 0) {
                     var knockbackVec = new Vec(horizontal.x(), 0.1, horizontal.z())
-                            .mul(ServerFlag.SERVER_TICKS_PER_SECOND);
+                            .mul(MinecraftServer.TICK_PER_SECOND);
                     living.setVelocity(living.getVelocity().add(knockbackVec));
                 }
             }
 
             if (shooter instanceof LivingEntity livingShooter) {
-                enchantmentFeature.onUserDamaged(living, livingShooter);
-                enchantmentFeature.onTargetDamaged(livingShooter, living, this.weaponItem);
+                this.enchantmentFeature.onProjectileHit(livingShooter, living, this.weaponItem);
             }
 
             onHurt(living);
@@ -236,7 +234,9 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
                     && shooter instanceof Player shooterPlayer && !isSilent()) {
                 shooterPlayer.sendPacket(new ChangeGameStatePacket(ChangeGameStatePacket.Reason.ARROW_HIT_PLAYER, 0.0F));
             }
+        }
 
+        if (damaged) {
             if (!isSilent()) {
                 getViewersAsAudience().playSound(Sound.sound(
                         getSound(), Sound.Source.NEUTRAL,
@@ -246,10 +246,16 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
 
             return getPiercingLevel() <= 0;
         } else {
+            if (entity.getEntityType() == EntityType.ENDERMAN) return false;
+
+            if (entity instanceof LivingEntity target && target.getFireTicks() != previousFire) {
+                VanillaEnchantmentFeature.setScaledFireTicks(target, previousFire);
+            }
+
             setVelocity(getVelocity().mul(-0.1));
             refreshPosition(position.withYaw(position.yaw() + 170.0F + 20.0F * ThreadLocalRandom.current().nextFloat()));
 
-            if (getVelocity().lengthSquared() < 1.0E-7) {
+            if (this.getVelocity().div(MinecraftServer.TICK_PER_SECOND).lengthSquared() < 1.0E-7) {
                 if (pickupMode == PickupMode.ALLOWED) {
                     EntityUtil.spawnItemAtLocation(this, getPickupItem(), 0.1);
                 }
@@ -299,6 +305,10 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
     }
 
     protected abstract ItemStack getPickupItem();
+
+    public ItemStack getPickupItemStackOrigin() {
+        return this.getPickupItem();
+    }
 
     protected void onHurt(LivingEntity entity) {
     }
@@ -396,8 +406,8 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
         var adjustedFireTicks = this.enchantmentFeature.getFireDuration(entity, fireTicks);
 
         if (entity.getFireTicks() < adjustedFireTicks) {
-            entity.setTag(VanillaEnchantmentFeature.FIRE_DURATION_ALREADY_SCALED, true);
-            entity.setFireTicks(adjustedFireTicks);
+            VanillaEnchantmentFeature.setScaledFireTicks(entity, adjustedFireTicks);
         }
     }
+
 }

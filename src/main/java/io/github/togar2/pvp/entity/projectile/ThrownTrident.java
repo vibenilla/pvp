@@ -1,12 +1,11 @@
 package io.github.togar2.pvp.entity.projectile;
 
-import io.github.togar2.pvp.entity.explosion.CrystalEntity;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.utils.EntityUtil;
 import io.github.togar2.pvp.utils.FluidUtil;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Point;
 import net.minestom.server.coordinate.Vec;
@@ -37,6 +36,7 @@ public class ThrownTrident extends AbstractArrow {
     public ThrownTrident(@Nullable Entity shooter, ItemStack tridentItem, EnchantmentFeature enchantmentFeature) {
         super(shooter, EntityType.TRIDENT, enchantmentFeature);
         this.tridentItem = tridentItem;
+        this.setWeaponItem(tridentItem);
 
         var meta = ((ThrownTridentMeta) this.getEntityMeta());
         var loyalty = (int) this.enchantmentFeature.modifyConditionalValue(
@@ -49,7 +49,7 @@ public class ThrownTrident extends AbstractArrow {
     }
 
     @Override
-    public void update(long time) {
+    protected void movementTick() {
         if (this.stuckTime > 4) this.damageDone = true;
 
         var shooter = this.getShooter();
@@ -59,22 +59,24 @@ public class ThrownTrident extends AbstractArrow {
                     || (shooter instanceof Player player && player.getGameMode() == GameMode.SPECTATOR)) {
                 if (this.pickupMode == PickupMode.ALLOWED)
                     EntityUtil.spawnItemAtLocation(this, this.tridentItem, 0.1);
-                this.remove();
+                this.discard();
+                return;
             } else {
                 var ownerEyePosition = shooter.getPosition().add(0, shooter.getEyeHeight(), 0);
                 if (!(shooter instanceof Player) && this.getPosition().distance(ownerEyePosition) < shooter.getBoundingBox().width() + 1.0) {
-                    this.remove();
+                    this.discard();
                     return;
                 }
 
                 this.setNoClip(true);
                 this.setNoGravity(true);
                 this.collisionDirection = null;
+                this.blockHit = null;
                 ((AbstractArrowMeta) this.getEntityMeta()).setInGround(false);
                 var vector = ownerEyePosition.asVec().sub(this.position);
                 this.refreshPosition(this.position.add(0, vector.y() * 0.015 * loyalty, 0), true, false);
-                this.setVelocity(this.velocity.mul(0.95).add(vector.normalize().mul(0.05 * loyalty)
-                        .mul(ServerFlag.SERVER_TICKS_PER_SECOND)));
+                var direction = vector.lengthSquared() < 1.0E-10 ? Vec.ZERO : vector.normalize();
+                this.velocity = this.velocity.mul(0.95).add(direction.mul(0.05 * loyalty * MinecraftServer.TICK_PER_SECOND));
 
                 if (!this.hasStartedReturning) {
                     this.getViewersAsAudience().playSound(Sound.sound(
@@ -87,12 +89,12 @@ public class ThrownTrident extends AbstractArrow {
             }
         }
 
-        super.update(time);
+        super.movementTick();
     }
 
     @Override
     protected boolean canHit(Entity entity) {
-        return !this.damageDone && (super.canHit(entity) || entity instanceof CrystalEntity);
+        return !this.damageDone && super.canHit(entity);
     }
 
     private void deflectBack() {
@@ -106,10 +108,10 @@ public class ThrownTrident extends AbstractArrow {
         if (this.damageDone) return false;
         var shooter = this.getShooter();
 
-        if (entity instanceof CrystalEntity crystal) {
+        if (!(entity instanceof LivingEntity living)) {
             var damageObj = new Damage(DamageType.TRIDENT, this, shooter == null ? this : shooter, null, 8.0F);
-            crystal.damage(damageObj);
             this.damageDone = true;
+            this.damageTarget(entity, damageObj);
 
             this.deflectBack();
             this.getViewersAsAudience().playSound(Sound.sound(
@@ -120,22 +122,20 @@ public class ThrownTrident extends AbstractArrow {
             return false;
         }
 
-        if (!(entity instanceof LivingEntity living)) return false;
-
         var damage = 8.0F + this.enchantmentFeature.getAttackDamage(this.tridentItem, living);
         var damageObj = new Damage(DamageType.TRIDENT, this, shooter == null ? this : shooter, null, damage);
+        this.damageDone = true;
         var damaged = living.damage(damageObj);
 
+        if (!damaged && entity.getEntityType() == EntityType.ENDERMAN) return false;
+
         if (damaged && shooter instanceof LivingEntity livingShooter) {
-            this.enchantmentFeature.onUserDamaged(living, livingShooter);
-            this.enchantmentFeature.onTargetDamaged(livingShooter, living, this.tridentItem);
+            this.enchantmentFeature.onProjectileHit(livingShooter, living, this.tridentItem);
         }
 
         if (damaged && this.canChannel(living)) {
             this.channelLightning(living.getPosition());
         }
-
-        this.damageDone = true;
 
         this.deflectBack();
         this.getViewersAsAudience().playSound(Sound.sound(
@@ -253,7 +253,7 @@ public class ThrownTrident extends AbstractArrow {
             return;
         }
 
-        this.setFireTicks(livingEntity, Math.max(livingEntity.getFireTicks(), 8 * ServerFlag.SERVER_TICKS_PER_SECOND));
+        this.setFireTicks(livingEntity, 8 * MinecraftServer.TICK_PER_SECOND);
         livingEntity.damage(DamageType.LIGHTNING_BOLT, 5.0F);
     }
 

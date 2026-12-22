@@ -5,7 +5,7 @@ import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import io.github.togar2.pvp.utils.FluidUtil;
 import java.util.concurrent.ThreadLocalRandom;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.*;
@@ -22,48 +22,39 @@ public class FishingBobber extends CustomEntityProjectile {
     private int stuckTime;
     private Entity hooked;
     private State state = State.IN_AIR;
-    private Pos prevPos = Pos.ZERO;
-
-    private final double customGravity;
 
     public FishingBobber(@Nullable Entity shooter, boolean legacy) {
         super(shooter, EntityType.FISHING_BOBBER);
         this.legacy = legacy;
         this.setOwnerEntity(shooter);
 
-        this.customGravity = legacy ? 0.04 : 0.03;
-        this.setAerodynamics(this.getAerodynamics().withGravity(0));
-
-        this.setAerodynamics(this.getAerodynamics().withHorizontalAirResistance(0.92).withVerticalAirResistance(0.92));
+        this.setAerodynamics(this.getAerodynamics().withGravity(legacy ? 0.04 : 0.03)
+                .withHorizontalAirResistance(0.92).withVerticalAirResistance(0.92));
+        this.prepareLaunch();
     }
 
     @Override
     public void tick(long time) {
-        this.prevPos = this.getPosition();
         if (!(this.getShooter() instanceof Player shooter)) {
             this.remove();
             return;
         }
         if (this.shouldStopFishing(shooter)) return;
 
-        this.tickState();
-        if (this.isRemoved()) return;
-
         super.tick(time);
-        if (this.isRemoved()) return;
-
-        var physicsResult = this.getPreviousPhysicsResult();
-        if (this.state == State.IN_AIR && physicsResult != null
-                && (this.onGround || physicsResult.collisionX() || physicsResult.collisionZ())) {
-            this.velocity = Vec.ZERO;
-        }
     }
 
-    private void tickState() {
+    @Override
+    protected void movementTick() {
+        if (this.instance.isInVoid(this.position)) {
+            this.discard();
+            return;
+        }
+
         if (this.onGround) {
             this.stuckTime++;
             if (this.stuckTime >= 1200) {
-                this.remove();
+                this.discard();
                 return;
             }
         } else {
@@ -75,30 +66,36 @@ public class FishingBobber extends CustomEntityProjectile {
 
         var liquidHeight = this.getWaterHeight(instance);
         var inWater = liquidHeight > 0.0;
-        var tps = ServerFlag.SERVER_TICKS_PER_SECOND;
-        var movement = this.velocity.div(tps);
+        var ticksPerSecond = MinecraftServer.TICK_PER_SECOND;
+        var movement = this.velocity.div(ticksPerSecond);
 
         switch (this.state) {
             case IN_AIR -> {
                 if (this.hooked != null) {
-                    movement = Vec.ZERO;
+                    this.velocity = Vec.ZERO;
                     this.state = State.HOOKED_ENTITY;
+                    return;
                 } else if (inWater) {
-                    movement = movement.mul(0.3, 0.2, 0.3);
+                    this.velocity = this.velocity.mul(0.3, 0.2, 0.3);
                     this.state = State.BOBBING;
+                    return;
                 }
             }
             case HOOKED_ENTITY -> {
-                movement = Vec.ZERO;
+                this.velocity = Vec.ZERO;
+
                 if (this.hooked != null) {
-                    if (this.hooked.isRemoved() || this.hooked.getInstance() != instance) {
+                    if (this.hooked.isRemoved() || this.hooked.getInstance() != instance
+                            || this.hooked instanceof LivingEntity living && living.isDead()) {
                         this.setHookedEntity(null);
                         this.state = State.IN_AIR;
                     } else {
                         var hookedPos = this.hooked.getPosition();
-                        this.teleport(hookedPos.withY(hookedPos.y() + this.hooked.getBoundingBox().height() * 0.8));
+                        this.refreshPosition(hookedPos.withY(hookedPos.y() + this.hooked.getBoundingBox().height() * 0.8));
                     }
                 }
+
+                return;
             }
             case BOBBING -> {
                 var force = this.position.y() + movement.y() - Math.floor(this.position.y()) - liquidHeight;
@@ -109,11 +106,14 @@ public class FishingBobber extends CustomEntityProjectile {
             }
         }
 
-        if (!inWater && !this.onGround && this.hooked == null) {
-            movement = movement.sub(0.0, this.customGravity, 0.0);
-        }
+        this.velocity = movement.mul(ticksPerSecond);
+        var blocks = new ChunkBlockGetter(instance, this.currentChunk, Block.AIR);
+        this.movePhysicalProjectile(blocks, true, false, this.state == State.IN_AIR);
+        var result = this.getPreviousPhysicsResult();
 
-        this.velocity = movement.mul(tps);
+        if (this.state == State.IN_AIR && result != null && (this.onGround || result.collisionX() || result.collisionZ())) {
+            this.velocity = Vec.ZERO;
+        }
     }
 
     private double getWaterHeight(Instance instance) {
@@ -127,6 +127,11 @@ public class FishingBobber extends CustomEntityProjectile {
     }
 
     @Override
+    protected boolean canHit(Entity entity) {
+        return super.canHit(entity) || entity instanceof ItemEntity && !entity.isRemoved();
+    }
+
+    @Override
     protected boolean sticksToBlocks() {
         return false;
     }
@@ -136,17 +141,14 @@ public class FishingBobber extends CustomEntityProjectile {
         if (this.hooked != null) return false;
         this.setHookedEntity(entity);
 
-        if (this.legacy) {
+        if (this.legacy && entity instanceof LivingEntity living) {
             if (entity instanceof Player player
                     && (player == this.getShooter() || player.getGameMode() == GameMode.CREATIVE))
                 return false;
 
-            var posNow = this.position;
-            this.position = this.prevPos;
-            if (((LivingEntity) entity).damage(new Damage(DamageType.GENERIC, null, null, null, 0))) {
+            if (living.damage(new Damage(DamageType.GENERIC, null, null, null, 0))) {
                 entity.setVelocity(this.calculateLegacyKnockback(entity.getVelocity(), entity.getPosition()));
             }
-            this.position = posNow;
         }
 
         return false;
@@ -187,6 +189,8 @@ public class FishingBobber extends CustomEntityProjectile {
             durability = this.hooked instanceof ItemEntity ? 3 : 5;
         }
 
+        if (this.onGround && !this.legacy) durability = 2;
+
         this.remove();
 
         return durability;
@@ -200,7 +204,7 @@ public class FishingBobber extends CustomEntityProjectile {
         var position = this.getPosition();
         var velocity = new Vec(shooterPosition.x() - position.x(), shooterPosition.y() - position.y(),
                 shooterPosition.z() - position.z()).mul(0.1);
-        velocity = velocity.mul(ServerFlag.SERVER_TICKS_PER_SECOND);
+        velocity = velocity.mul(MinecraftServer.TICK_PER_SECOND);
 
         if (entity instanceof Player) {
             var pullVelocity = velocity;
@@ -212,7 +216,7 @@ public class FishingBobber extends CustomEntityProjectile {
     }
 
     private Vec calculateLegacyKnockback(Vec currentVelocity, Pos entityPos) {
-        currentVelocity = currentVelocity.div(ServerFlag.SERVER_TICKS_PER_SECOND);
+        currentVelocity = currentVelocity.div(MinecraftServer.TICK_PER_SECOND);
 
         var position = this.getPosition();
         var dx = position.x() - entityPos.x();
@@ -236,7 +240,7 @@ public class FishingBobber extends CustomEntityProjectile {
         if (y > 0.4)
             y = 0.4;
 
-        return new Vec(x, y, z).mul(ServerFlag.SERVER_TICKS_PER_SECOND);
+        return new Vec(x, y, z).mul(MinecraftServer.TICK_PER_SECOND);
     }
 
     @Override

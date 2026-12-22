@@ -9,15 +9,20 @@ import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.potion.Potion;
 import net.minestom.server.potion.PotionEffect;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 public class SpectralArrow extends AbstractArrow {
-	private static final ItemStack PICKUP_ITEM = ItemStack.of(Material.SPECTRAL_ARROW);
-	private int duration = 200;
+    private final ItemStack pickupItem;
+    private int duration = 200;
 
-	public SpectralArrow(@Nullable Entity shooter, EnchantmentFeature enchantmentFeature) {
-		super(shooter, EntityType.SPECTRAL_ARROW, enchantmentFeature);
-	}
+    public SpectralArrow(@Nullable Entity shooter, EnchantmentFeature enchantmentFeature) {
+        this(shooter, enchantmentFeature, ItemStack.of(Material.SPECTRAL_ARROW));
+    }
+
+    public SpectralArrow(@Nullable Entity shooter, EnchantmentFeature enchantmentFeature, ItemStack stack) {
+        super(shooter, EntityType.SPECTRAL_ARROW, enchantmentFeature);
+        this.pickupItem = stack.withAmount(1);
+    }
 
 	public int getDuration() {
 		return this.duration;
@@ -29,7 +34,7 @@ public class SpectralArrow extends AbstractArrow {
 
 	@Override
 	protected ItemStack getPickupItem() {
-		return PICKUP_ITEM;
+        return this.pickupItem;
 	}
 
 	@Override

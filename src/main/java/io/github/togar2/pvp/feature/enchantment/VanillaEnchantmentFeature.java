@@ -2,6 +2,7 @@ package io.github.togar2.pvp.feature.enchantment;
 
 import io.github.togar2.pvp.enchantment.CombatEnchantment;
 import io.github.togar2.pvp.enchantment.CombatEnchantments;
+import io.github.togar2.pvp.enchantment.enchantments.DamageEnchantment;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
@@ -348,5 +349,15 @@ public class VanillaEnchantmentFeature implements EnchantmentFeature, Registrabl
     public void onTargetDamaged(LivingEntity user, Entity target, ItemStack weapon) {
         forEachEnchantment(List.of(weapon), (enchantment, level) ->
                 enchantment.onTargetDamaged(user, target, level, this, this.configuration));
+    }
+
+    @Override
+    public void onProjectileHit(LivingEntity shooter, LivingEntity target, ItemStack weapon) {
+        this.onUserDamaged(target, shooter);
+        forEachEnchantment(List.of(weapon), (enchantment, level) -> {
+            if (enchantment instanceof DamageEnchantment) return;
+
+            enchantment.onTargetDamaged(shooter, target, level, this, this.configuration);
+        });
     }
 }
