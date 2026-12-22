@@ -76,6 +76,8 @@ public final class VanillaEnchantmentFeatureTest {
                     DataComponents.ENCHANTMENTS, EnchantmentList.EMPTY.with(Enchantment.SWEEPING_EDGE, 3)
             ));
 
+            assertEquals(1.0F, sweepingFeature.getSweepingDamage(player, 8.0F));
+            env.tick();
             assertEquals(7.0F, sweepingFeature.getSweepingDamage(player, 8.0F), 1.0E-4F);
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
