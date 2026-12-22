@@ -1,6 +1,7 @@
 package io.github.togar2.pvp.feature.attack;
 
 import io.github.togar2.pvp.feature.CombatFeature;
+import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 
 import java.util.Collection;
@@ -40,4 +41,9 @@ public interface SweepingFeature extends CombatFeature {
 	                                              double cooldownProgress) {
 		return this.applySweeping(attacker, target, damage);
 	}
+
+    default Collection<LivingEntity> applySweeping(LivingEntity attacker, Entity target, float damage, double cooldownProgress) {
+        return target instanceof LivingEntity living
+            ? this.applySweeping(attacker, living, damage, cooldownProgress) : List.of();
+    }
 }

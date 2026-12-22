@@ -1,7 +1,5 @@
 package io.github.togar2.pvp.feature.attack;
 
-import io.github.togar2.pvp.entity.explosion.CrystalEntity;
-import io.github.togar2.pvp.entity.projectile.WindCharge;
 import io.github.togar2.pvp.events.FinalAttackEvent;
 import io.github.togar2.pvp.events.PrepareAttackEvent;
 import io.github.togar2.pvp.feature.FeatureType;
@@ -13,38 +11,36 @@ import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.enchantment.VanillaEnchantmentFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
+import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
 import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
-import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.CombatVersion;
 import io.github.togar2.pvp.utils.ViewUtil;
-import java.util.ArrayList;
-import net.kyori.adventure.audience.Audience;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.property.ServerProperties;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Point;
-import net.minestom.server.coordinate.Pos;
-import net.minestom.server.entity.*;
+import net.minestom.server.entity.Entity;
+import net.minestom.server.entity.EquipmentSlot;
+import net.minestom.server.entity.ExperienceOrb;
+import net.minestom.server.entity.GameMode;
+import net.minestom.server.entity.ItemEntity;
+import net.minestom.server.entity.LivingEntity;
+import net.minestom.server.entity.Player;
 import net.minestom.server.entity.attribute.Attribute;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.entity.damage.DamageType;
-import net.minestom.server.item.ItemStack;
+import net.minestom.server.entity.metadata.other.InteractionMeta;
 import net.minestom.server.event.EventDispatcher;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.entity.EntityAttackEvent;
-import net.minestom.server.event.player.PlayerPacketEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
-import net.minestom.server.network.packet.client.play.ClientEntityActionPacket;
+import net.minestom.server.item.ItemStack;
+import net.minestom.server.item.component.EnchantmentList;
+import net.minestom.server.item.enchant.Enchantment;
 import net.minestom.server.network.packet.server.play.EntityAnimationPacket;
-import net.minestom.server.network.packet.server.play.ParticlePacket;
-import net.minestom.server.particle.Particle;
 import net.minestom.server.sound.SoundEvent;
-import net.minestom.server.tag.Tag;
-import org.jetbrains.annotations.Nullable;
-
-import java.util.Collection;
-import java.util.List;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Vanilla implementation of {@link AttackFeature}
@@ -61,7 +57,6 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
 
     private static final double ATTACK_RANGE_MARGIN = 3.0;
     private static final double ATTACK_CHARGE_TOLERANCE_TICKS = 5.0;
-    private static final Tag<Boolean> SPRINT_ATTACK_RESET = Tag.Boolean("sprintAttackReset");
 
     private final FeatureConfiguration configuration;
 
@@ -96,7 +91,6 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
 
     @Override
     public void init(EventNode<EntityInstanceEvent> node) {
-        node.addListener(PlayerPacketEvent.class, this::handleSprintAction);
         node.addListener(EntityAttackEvent.class, event -> {
             if (event.getEntity() instanceof Player player && player.getGameMode() != GameMode.SPECTATOR && !player.isDead()) {
                 var mainHand = player.getItemInMainHand();
@@ -104,34 +98,16 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
                 if (this.cooldownFeature.cannotAttackWith(player, mainHand, ATTACK_CHARGE_TOLERANCE_TICKS)) return;
 
                 var target = event.getTarget();
-                var maxDistanceSquared = Math.pow(player.getAttributeValue(Attribute.ENTITY_INTERACTION_RANGE) + ATTACK_RANGE_MARGIN, 2);
+                var range = AttackEffects.getRange(player, mainHand);
                 var eyePosition = player.getPosition().add(0.0, player.getEyeHeight(), 0.0);
-                if (this.distanceSquaredToBox(eyePosition, target.getBoundingBox(), target.getPosition()) < maxDistanceSquared)
+                var distance = Math.sqrt(this.distanceSquaredToBox(eyePosition, target.getBoundingBox(), target.getPosition()));
+
+                if (distance >= range.effectiveMinReach(player) - range.hitboxMargin() - ATTACK_RANGE_MARGIN
+                        && distance <= range.effectiveMaxReach(player) + range.hitboxMargin() + ATTACK_RANGE_MARGIN) {
                     this.performAttack(player, target);
+                }
             }
         });
-    }
-
-    private void handleSprintAction(PlayerPacketEvent event) {
-        if (!(event.getPacket() instanceof ClientEntityActionPacket packet)) {
-            return;
-        }
-
-        if (packet.action() == ClientEntityActionPacket.Action.STOP_SPRINTING) {
-            event.getPlayer().removeTag(SPRINT_ATTACK_RESET);
-            return;
-        }
-
-        if (packet.action() != ClientEntityActionPacket.Action.START_SPRINTING) {
-            return;
-        }
-
-        if (!Boolean.TRUE.equals(event.getPlayer().getTag(SPRINT_ATTACK_RESET))) {
-            return;
-        }
-
-        event.setCancelled(true);
-        event.getPlayer().setSprinting(false);
     }
 
     private double distanceSquaredToBox(Point point, BoundingBox boundingBox, Point position) {
@@ -150,43 +126,41 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
 
     @Override
     public boolean performAttack(LivingEntity attacker, Entity target) {
+        if (target == attacker || target.isRemoved() || target instanceof ExperienceOrb || target instanceof ItemEntity) return false;
+
+        if (attacker instanceof Player && target.getEntityMeta() instanceof InteractionMeta interaction && !interaction.getResponse()) return false;
+
         var prepareAttackEvent = new PrepareAttackEvent(attacker, target);
         EventDispatcher.call(prepareAttackEvent);
+
         if (prepareAttackEvent.isCancelled()) return false;
-        AttackValues.Final attack = this.prepareAttack(attacker, target);
+
+        var spinning = VanillaTridentFeature.isSpinning(attacker);
+        var attackingItem = VanillaTridentFeature.attackWeapon(attacker);
+        var slot = spinning && Boolean.TRUE.equals(attacker.getTag(VanillaTridentFeature.RIPTIDE_OFF_HAND))
+                ? EquipmentSlot.OFF_HAND : EquipmentSlot.MAIN_HAND;
+        var attack = this.prepareAttack(attacker, target);
+
         if (attack == null) return false;
 
-        if (target instanceof WindCharge windCharge && windCharge.deflect(attacker)) {
-            if (attack.sounds() && attack.playSoundsOnFail()) {
-                ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
-                        SoundEvent.ENTITY_PLAYER_ATTACK_NODAMAGE, Sound.Source.PLAYER,
-                        1.0F, 1.0F
-                ), attacker);
-            }
+        if (AttackEffects.deflect(attacker, target, attack.sounds() && attack.playSoundsOnFail())) return true;
 
-            return true;
+        if (attack.baseDamage() <= 0.0F && !attack.magical()) return false;
+
+        if (attack.sounds() && attack.sprint()) {
+            ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
+                SoundEvent.ENTITY_PLAYER_ATTACK_KNOCKBACK, Sound.Source.PLAYER, 1.0F, 1.0F
+            ), attacker);
         }
 
-        var smashAttack = target instanceof LivingEntity
+        var smashAttack = !spinning && target instanceof LivingEntity
                 && this.smashAttackFeature.canSmashAttack(attacker);
 
-        var originalHealth = 0.0F;
-        var damageSucceeded = false;
-        if (target instanceof CrystalEntity crystal) {
-            damageSucceeded = crystal.damage(new Damage(
-                    attacker instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK,
-                    attacker, attacker,
-                    null, attack.damage()
-            ));
-        } else if (target instanceof LivingEntity livingTarget) {
-            originalHealth = livingTarget.getHealth();
-            damageSucceeded = livingTarget.damage(new Damage(
-                smashAttack ? DamageType.MACE_SMASH :
-                        (attacker instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK),
-                attacker, attacker,
-                null, attack.damage()
-            ));
-        }
+        var originalHealth = target instanceof LivingEntity living ? living.getHealth() : 0.0F;
+        var damageType = attackingItem.get(DataComponents.DAMAGE_TYPE, smashAttack ? DamageType.MACE_SMASH
+            : attacker instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK);
+        var damageSucceeded = AttackEffects.hit(this.knockbackFeature, attacker, target,
+                new Damage(damageType, attacker, attacker, null, attack.damage()), attack.knockback());
 
         if (!damageSucceeded) {
             if (attack.sounds() && attack.playSoundsOnFail()) {
@@ -198,38 +172,19 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
             return false;
         }
 
-        if (target instanceof CrystalEntity) {
-            this.playAttackSounds(attacker, attack);
-
-            if (attacker instanceof Player player)
-                this.exhaustionFeature.addAttackExhaustion(player);
-
-            return true;
-        }
-
-        var living = (LivingEntity) target;
-        Collection<LivingEntity> affectedEntities = new ArrayList<>(List.of(living));
-
-        var appliedKnockback = this.knockbackFeature.applyAttackKnockback(attacker, living, attack.knockback());
-
-        if (appliedKnockback && attack.sprint() && attacker instanceof Player player) {
-            player.setTag(SPRINT_ATTACK_RESET, true);
-        }
-
         if (attack.sweeping()) {
-            affectedEntities = this.sweepingFeature.applySweeping(
-                    attacker, living, attack.baseDamage(), attack.cooldownProgress());
-            affectedEntities.add(living);
-        }
+            if (attack.sounds()) {
+                ViewUtil.viewersAndSelf(attacker).playSound(Sound.sound(
+                    SoundEvent.ENTITY_PLAYER_ATTACK_SWEEP, Sound.Source.PLAYER, 1.0F, 1.0F
+                ), attacker);
+            }
 
-        if (smashAttack) {
-            this.smashAttackFeature.applySmashAttack(attacker, living);
-        } else {
-            this.smashAttackFeature.applyWindBurst(attacker);
-        }
+            var affected = this.sweepingFeature.applySweeping(attacker, target, attack.baseDamage(), attack.cooldownProgress());
 
-        if (target instanceof CombatPlayer custom)
-            custom.sendImmediateVelocityUpdate();
+            for (var secondary : affected) {
+                this.applyEnchantments(attacker, secondary, attack, attackingItem);
+            }
+        }
 
         this.playAttackSounds(attacker, attack);
 
@@ -242,36 +197,23 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
             EntityAnimationPacket.Animation.MAGICAL_CRITICAL_EFFECT
         ));
 
-        for (var affectedEntity : affectedEntities) {
-            this.enchantmentFeature.onUserDamaged(affectedEntity, attacker);
-            this.enchantmentFeature.onTargetDamaged(attacker, affectedEntity);
+        if (smashAttack && target instanceof LivingEntity living) {
+            this.smashAttackFeature.applySmashAttack(attacker, living);
+        } else if (!spinning) {
+            this.smashAttackFeature.applyWindBurst(attacker);
+        }
 
-            if (attack.fireAspect() > 0) {
-                var fireTicks = attack.fireAspect() * 4 * ServerFlag.SERVER_TICKS_PER_SECOND;
-                var adjustedFireTicks = this.enchantmentFeature.getFireDuration(affectedEntity, fireTicks);
+        if (target instanceof LivingEntity living) {
+            this.applyEnchantments(attacker, living, attack, attackingItem);
+            var weapon = attackingItem.get(DataComponents.WEAPON);
 
-                if (affectedEntity.getFireTicks() < adjustedFireTicks) {
-                    affectedEntity.setTag(VanillaEnchantmentFeature.FIRE_DURATION_ALREADY_SCALED, true);
-                    affectedEntity.setFireTicks(adjustedFireTicks);
-                }
+            if (weapon != null && attacker.getEquipment(slot).equals(attackingItem)) {
+                this.itemDamageFeature.damageEquipment(attacker, slot, weapon.itemDamagePerAttack());
             }
-        }
 
-        var weapon = attacker.getItemInMainHand().get(DataComponents.WEAPON);
-        if (weapon != null) {
-            this.itemDamageFeature.damageEquipment(attacker, EquipmentSlot.MAIN_HAND, weapon.itemDamagePerAttack());
-        }
-
-        var damageDone = originalHealth - living.getHealth();
-        if (damageDone > 2) {
-            var particleCount = (int) (damageDone * 0.5);
-            var targetPosition = target.getPosition();
-            target.sendPacketToViewersAndSelf(new ParticlePacket(
-                Particle.DAMAGE_INDICATOR, false, false,
-                targetPosition.x(), targetPosition.y() + target.getBoundingBox().height() * 0.5, targetPosition.z(),
-                0.1F, 0, 0.1F,
-                0.2F, particleCount
-            ));
+            AttackEffects.showDamage(living, originalHealth);
+        } else {
+            this.enchantmentFeature.onTargetDamaged(attacker, target, attackingItem);
         }
 
         if (attacker instanceof Player player)
@@ -280,22 +222,24 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
         return true;
     }
 
+    private void applyEnchantments(LivingEntity attacker, LivingEntity target, AttackValues.Final attack, ItemStack weapon) {
+        this.enchantmentFeature.onUserDamaged(target, attacker);
+        this.enchantmentFeature.onTargetDamaged(attacker, target, weapon);
+
+        if (attack.fireAspect() <= 0) return;
+
+        var fireTicks = attack.fireAspect() * 4 * ServerProperties.SERVER_TICKS_PER_SECOND.get();
+        var adjustedFireTicks = this.enchantmentFeature.getFireDuration(target, fireTicks);
+
+        if (target.getFireTicks() < adjustedFireTicks) {
+            VanillaEnchantmentFeature.setScaledFireTicks(target, adjustedFireTicks);
+        }
+    }
+
     private void playAttackSounds(LivingEntity attacker, AttackValues.Final attack) {
         if (!attack.sounds()) return;
 
-        var audience = attacker.getViewersAsAudience();
-        if (attacker instanceof Player player)
-            audience = Audience.audience(audience, player);
-
-        if (attack.sprint()) audience.playSound(Sound.sound(
-                SoundEvent.ENTITY_PLAYER_ATTACK_KNOCKBACK, Sound.Source.PLAYER,
-                1.0F, 1.0F
-        ), attacker);
-
-        if (attack.sweeping()) audience.playSound(Sound.sound(
-                SoundEvent.ENTITY_PLAYER_ATTACK_SWEEP, Sound.Source.PLAYER,
-                1.0F, 1.0F
-        ), attacker);
+        var audience = ViewUtil.viewersAndSelf(attacker);
 
         if (attack.critical()) audience.playSound(Sound.sound(
                 SoundEvent.ENTITY_PLAYER_ATTACK_CRIT, Sound.Source.PLAYER,
@@ -310,9 +254,11 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
         ), attacker);
     }
 
-    protected @Nullable AttackValues.Final prepareAttack(LivingEntity attacker, Entity target) {
-        var damage = (float) attacker.getAttributeValue(Attribute.ATTACK_DAMAGE);
-        var magicalDamage = this.enchantmentFeature.getAttackDamage(attacker.getItemInMainHand(), target);
+    protected AttackValues.@Nullable Final prepareAttack(LivingEntity attacker, Entity target) {
+        var spinning = VanillaTridentFeature.isSpinning(attacker);
+        var weapon = VanillaTridentFeature.attackWeapon(attacker);
+        var damage = spinning ? VanillaTridentFeature.RIPTIDE_SPIN_ATTACK_DAMAGE : (float) attacker.getAttributeValue(Attribute.ATTACK_DAMAGE);
+        var magicalDamage = this.enchantmentFeature.getAttackDamage(weapon, target);
 
         var cooldownProgress = 1.0;
         if (attacker instanceof Player player) {
@@ -320,26 +266,29 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
             this.cooldownFeature.resetCooldownProgress(player);
         }
 
-        damage *= (float) (0.2 + cooldownProgress * cooldownProgress * 0.8);
-        magicalDamage *= (float) cooldownProgress;
+        var strength = (float) cooldownProgress;
+        damage *= 0.2F + strength * strength * 0.8F;
+        magicalDamage *= strength;
 
-        if (target instanceof LivingEntity livingTarget) {
+        if (!spinning && target instanceof LivingEntity livingTarget) {
             damage += this.smashAttackFeature.getDamageBonus(attacker, livingTarget);
         }
 
-        var strongAttack = cooldownProgress > 0.9;
-        var sprintAttack = attacker.isSprinting() && strongAttack && !this.isSprintAttackReset(attacker);
-        var knockback = this.enchantmentFeature.getKnockback(attacker);
-        var fireAspect = this.enchantmentFeature.getFireAspect(attacker);
+        var strongAttack = strength > 0.9F;
+        var sprintAttack = attacker.isSprinting() && strongAttack;
+        var knockback = this.enchantmentFeature.getKnockback(attacker, weapon);
+        var fireAspect = spinning && this.enchantmentFeature != EnchantmentFeature.NO_OP
+                ? weapon.get(DataComponents.ENCHANTMENTS, EnchantmentList.EMPTY).level(Enchantment.FIRE_ASPECT)
+                : this.enchantmentFeature.getFireAspect(attacker);
 
-        AttackValues.PreCritical preCritical = new AttackValues.PreCritical(
+        var preCritical = new AttackValues.PreCritical(
             damage, magicalDamage, cooldownProgress,
             strongAttack, sprintAttack, knockback, fireAspect
         );
-        AttackValues.PreSweeping preSweeping = preCritical.withCritical(
+        var preSweeping = preCritical.withCritical(
                 target instanceof LivingEntity && this.criticalFeature.shouldCrit(attacker, preCritical)
         );
-        AttackValues.PreSounds preSounds = preSweeping.withSweeping(this.sweepingFeature.shouldSweep(attacker, preSweeping));
+        var preSounds = preSweeping.withSweeping(this.sweepingFeature.shouldSweep(attacker, preSweeping));
 
         var critical = preSounds.critical();
         var sweeping = preSounds.sweeping();
@@ -371,13 +320,5 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
             finalAttackEvent.hasAttackSounds(),
             finalAttackEvent.playSoundsOnFail()
         );
-    }
-
-    private boolean isSprintAttackReset(LivingEntity attacker) {
-        if (!(attacker instanceof Player player)) {
-            return false;
-        }
-
-        return Boolean.TRUE.equals(player.getTag(SPRINT_ATTACK_RESET));
     }
 }
