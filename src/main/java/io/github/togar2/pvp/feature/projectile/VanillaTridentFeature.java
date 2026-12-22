@@ -5,28 +5,33 @@ import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
-import io.github.togar2.pvp.feature.cooldown.AttackCooldownFeature;
+import io.github.togar2.pvp.feature.attack.AttackFeature;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
-import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.player.CombatPlayer;
+import io.github.togar2.pvp.utils.ChunkBlockGetter;
+import io.github.togar2.pvp.utils.CollisionUtil;
+import io.github.togar2.pvp.utils.EntityUtil;
 import io.github.togar2.pvp.utils.FluidUtil;
+import io.github.togar2.pvp.utils.ProjectileUtil;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.ServerFlag;
+import net.minestom.server.MinecraftServer;
 import net.minestom.server.component.DataComponents;
-import net.minestom.server.coordinate.Pos;
+import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.coordinate.Vec;
-import net.minestom.server.entity.*;
-import net.minestom.server.entity.damage.Damage;
-import net.minestom.server.entity.damage.DamageType;
+import net.minestom.server.entity.EquipmentSlot;
+import net.minestom.server.entity.GameMode;
+import net.minestom.server.entity.LivingEntity;
+import net.minestom.server.entity.Player;
+import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.event.EventNode;
 import net.minestom.server.event.item.PlayerCancelItemUseEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.player.PlayerUseItemEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
-import net.minestom.server.instance.EntityTracker;
+import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.Material;
 import net.minestom.server.item.enchant.EffectComponent;
@@ -34,7 +39,6 @@ import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.tag.Tag;
 
 import java.util.Objects;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Vanilla implementation of {@link TridentFeature}
@@ -42,7 +46,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class VanillaTridentFeature implements TridentFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaTridentFeature> DEFINED = new DefinedFeature<>(
             FeatureType.TRIDENT, VanillaTridentFeature::new,
-            FeatureType.ITEM_DAMAGE, FeatureType.ENCHANTMENT, FeatureType.ATTACK_COOLDOWN, FeatureType.EXHAUSTION,
+            FeatureType.ITEM_DAMAGE, FeatureType.ENCHANTMENT, FeatureType.ATTACK,
             FeatureType.PLAYER_STATE
     );
 
@@ -52,13 +56,13 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
 
     private ItemDamageFeature itemDamageFeature;
     private EnchantmentFeature enchantmentFeature;
-    private AttackCooldownFeature attackCooldownFeature;
-    private ExhaustionFeature exhaustionFeature;
+    private AttackFeature attackFeature;
 
     public static final Tag<Long> RIPTIDE_START = Tag.Long("riptideStart");
     public static final Tag<Boolean> RIPTIDE_OFF_HAND = Tag.Boolean("riptideOffHand");
     public static final Tag<ItemStack> RIPTIDE_ITEM = Tag.Transient("riptideItem");
-    private static final float RIPTIDE_SPIN_ATTACK_DAMAGE = 8.0F;
+    private static final Tag<BoundingBox> RIPTIDE_BOUNDS = Tag.Transient("riptideBounds");
+    public static final float RIPTIDE_SPIN_ATTACK_DAMAGE = 8.0F;
 
     public VanillaTridentFeature(FeatureConfiguration configuration) {
         this.configuration = configuration;
@@ -69,8 +73,7 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
         this.playerStateFeature = this.configuration.get(FeatureType.PLAYER_STATE);
         this.itemDamageFeature = this.configuration.get(FeatureType.ITEM_DAMAGE);
         this.enchantmentFeature = this.configuration.get(FeatureType.ENCHANTMENT);
-        this.attackCooldownFeature = this.configuration.get(FeatureType.ATTACK_COOLDOWN);
-        this.exhaustionFeature = this.configuration.get(FeatureType.EXHAUSTION);
+        this.attackFeature = this.configuration.get(FeatureType.ATTACK);
     }
 
     @Override
@@ -107,7 +110,7 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
 
             if (riptideStrength > 0.0F) {
                 player.setTag(RIPTIDE_OFF_HAND, event.getHand() == PlayerHand.OFF);
-                player.setTag(RIPTIDE_ITEM, stack);
+                player.setTag(RIPTIDE_ITEM, player.getItemInHand(event.getHand()));
                 this.applyRiptide(player, riptideStrength, soundEvent);
                 event.setRiptideSpinAttack(true);
             } else {
@@ -116,11 +119,10 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
 
                 var position = player.getPosition().add(0, player.getEyeHeight() - 0.1, 0);
                 trident.shootFromRotation(position.pitch(), position.yaw(), 0, 2.5, 1.0);
+                var movement = this.playerStateFeature.getKnownMovement(player);
+                trident.setVelocity(trident.getVelocity().add(movement.x(),
+                        player.isOnGround() ? 0.0 : movement.y(), movement.z()));
                 trident.setInstance(Objects.requireNonNull(player.getInstance()), position.withView(trident.getPosition()));
-
-                var playerVel = this.playerStateFeature.getKnownMovement(player);
-                trident.setVelocity(trident.getVelocity().add(playerVel.x(),
-                        player.isOnGround() ? 0.0 : playerVel.y(), playerVel.z()));
 
                 ViewUtil.viewersAndSelf(player).playSound(Sound.sound(
                         soundEvent, Sound.Source.PLAYER,
@@ -130,65 +132,58 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
             }
         });
 
-        node.addListener(PlayerTickEvent.class, event -> {
-            if (event.getPlayer().getPlayerMeta().isInRiptideSpinAttack()) {
-                var player = event.getPlayer();
-                var ticks = player.getAliveTicks() - player.getTag(RIPTIDE_START);
-                var stopRiptide = new AtomicBoolean(ticks >= 20);
-
-                assert player.getInstance() != null;
-                player.getInstance().getEntityTracker().nearbyEntities(player.getPosition(), 5,
-                        EntityTracker.Target.ENTITIES, entity -> {
-                            if (entity != player && !stopRiptide.get() && entity instanceof LivingEntity
-                                    && entity.getBoundingBox().intersectEntity(entity.getPosition(), player)) {
-                                stopRiptide.set(true);
-
-                                this.applyRiptideHit(player, (LivingEntity) entity);
-                                if (player instanceof CombatPlayer combatPlayer)
-                                    combatPlayer.setVelocityNoUpdate(velocity -> velocity.mul(-0.2));
-                            }
-                        });
-
-                if (player instanceof CombatPlayer combatPlayer && combatPlayer.hasHorizontalCollision()) {
-                    stopRiptide.set(true);
-                }
-
-                if (stopRiptide.get())
-                    event.getPlayer().refreshActiveHand(false, false, false);
-            }
-        });
+        node.addListener(PlayerTickEvent.class, event -> this.tickRiptide(event.getPlayer()));
     }
 
-    private void applyRiptideHit(Player player, LivingEntity target) {
-        var offHand = Boolean.TRUE.equals(player.getTag(RIPTIDE_OFF_HAND));
-        var hand = offHand ? PlayerHand.OFF : PlayerHand.MAIN;
-        var slot = offHand ? EquipmentSlot.OFF_HAND : EquipmentSlot.MAIN_HAND;
-        var stack = player.getTag(RIPTIDE_ITEM);
-        if (stack == null) {
-            stack = player.getItemInHand(hand);
+    private void tickRiptide(Player player) {
+        var previous = player.getTag(RIPTIDE_BOUNDS);
+        var start = player.getTag(RIPTIDE_START);
+
+        if (previous == null || start == null) return;
+
+        var spinning = player.getPlayerMeta().isInRiptideSpinAttack();
+        var instance = player.getInstance();
+
+        if (spinning && instance != null && !player.isDead()) {
+            var current = ProjectileUtil.bounds(player.getBoundingBox(), player.getPosition());
+            var swept = ProjectileUtil.union(previous, current);
+            var contact = false;
+
+            for (var entity : EntityUtil.intersecting(instance, swept, player)) {
+                if (!(entity instanceof LivingEntity living) || living.isDead()) continue;
+
+                this.attackFeature.performAttack(player, living);
+
+                if (player instanceof CombatPlayer combatPlayer) {
+                    combatPlayer.setVelocityNoUpdate(velocity -> velocity.mul(-0.2));
+                } else {
+                    player.setVelocity(player.getVelocity().mul(-0.2));
+                }
+
+                contact = true;
+                break;
+            }
+
+            var hitWall = player instanceof CombatPlayer combatPlayer && combatPlayer.hasHorizontalCollision();
+
+            if (!contact && !hitWall && player.getAliveTicks() - start < 19L) {
+                player.setTag(RIPTIDE_BOUNDS, current);
+                return;
+            }
         }
 
-        var cooldownProgress = this.attackCooldownFeature.getAttackCooldownProgress(player);
-        this.attackCooldownFeature.resetCooldownProgress(player);
+        if (spinning) player.refreshActiveHand(false, false, false);
 
-        var baseDamage = RIPTIDE_SPIN_ATTACK_DAMAGE * (0.2F + (float) (cooldownProgress * cooldownProgress) * 0.8F);
-        var magicalDamage = this.enchantmentFeature.getAttackDamage(stack, target) * (float) cooldownProgress;
-        var damage = baseDamage + magicalDamage;
-        var damaged = target.damage(new Damage(DamageType.PLAYER_ATTACK, player, player, null, damage));
-        if (!damaged) return;
-
-        this.enchantmentFeature.onUserDamaged(target, player);
-        this.enchantmentFeature.onTargetDamaged(player, target, stack);
-        var weapon = stack.get(DataComponents.WEAPON);
-        if (weapon != null) {
-            this.itemDamageFeature.damageEquipment(player, slot, weapon.itemDamagePerAttack());
-        }
-
-        this.exhaustionFeature.addAttackExhaustion(player);
+        player.removeTag(RIPTIDE_BOUNDS);
+        player.removeTag(RIPTIDE_START);
+        player.removeTag(RIPTIDE_ITEM);
+        player.removeTag(RIPTIDE_OFF_HAND);
     }
 
     @Override
     public void applyRiptide(Player player, int level) {
+        player.setTag(RIPTIDE_ITEM, player.getItemInMainHand());
+        player.setTag(RIPTIDE_OFF_HAND, false);
         var strength = (float) (3.0 * ((1.0 + level) / 4.0));
         var soundEvent = level >= 3 ? SoundEvent.ITEM_TRIDENT_RIPTIDE_3 :
                 (level == 2 ? SoundEvent.ITEM_TRIDENT_RIPTIDE_2 : SoundEvent.ITEM_TRIDENT_RIPTIDE_1);
@@ -204,14 +199,27 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
         var length = Math.sqrt(directionX * directionX + directionY * directionY + directionZ * directionZ);
 
         player.setTag(RIPTIDE_START, player.getAliveTicks());
-        player.setVelocity(player.getVelocity().add(new Vec(
+        player.setTag(RIPTIDE_BOUNDS, ProjectileUtil.bounds(player.getBoundingBox(), player.getPosition()));
+        var impulse = new Vec(
                 directionX * (strength / length),
                 directionY * (strength / length),
                 directionZ * (strength / length)
-        ).mul(ServerFlag.SERVER_TICKS_PER_SECOND)));
+        ).mul(MinecraftServer.TICK_PER_SECOND);
 
-        if (player.isOnGround()) {
-            player.refreshPosition(player.getPosition().add(0.0, 1.1999999, 0.0));
+        if (player instanceof CombatPlayer combatPlayer) {
+            combatPlayer.setVelocityNoUpdate(velocity -> velocity.add(impulse));
+        } else {
+            player.setVelocity(player.getVelocity().add(impulse));
+        }
+
+        player.refreshActiveHand(false, false, true);
+        var instance = player.getInstance();
+
+        if (player.isOnGround() && instance != null) {
+            var blocks = new ChunkBlockGetter(instance, player.getChunk(), Block.STONE);
+            var lift = CollisionUtil.handlePhysics(blocks, player.getBoundingBox(), player.getPosition(),
+                    new Vec(0.0, 1.1999999F, 0.0), null, false);
+            player.refreshPosition(lift.newPosition());
         }
 
         ViewUtil.viewersAndSelf(player).playSound(Sound.sound(
@@ -219,7 +227,6 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
                 1.0F, 1.0F
         ), player);
 
-        player.refreshActiveHand(false, false, true);
     }
 
     private float getRiptideStrength(ItemStack stack) {
@@ -246,5 +253,13 @@ public class VanillaTridentFeature implements TridentFeature, RegistrableFeature
         if (maxDamage <= 0) return false;
 
         return stack.get(DataComponents.DAMAGE, 0) + 1 >= maxDamage;
+    }
+
+    public static boolean isSpinning(LivingEntity entity) {
+        return entity instanceof Player player && player.getPlayerMeta().isInRiptideSpinAttack() && player.hasTag(RIPTIDE_ITEM);
+    }
+
+    public static ItemStack attackWeapon(LivingEntity entity) {
+        return isSpinning(entity) ? entity.getTag(RIPTIDE_ITEM) : entity.getItemInMainHand();
     }
 }
