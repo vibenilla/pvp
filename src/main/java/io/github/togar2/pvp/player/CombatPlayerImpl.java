@@ -48,6 +48,7 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     private boolean processingPackets;
     private boolean velocityUpdate;
     private boolean horizontalCollision;
+    private boolean skipExperienceScan;
     private @Nullable PhysicsResult previousPhysicsResult;
     private Vec stuckSpeedMultiplier;
 
@@ -80,6 +81,11 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
 
     @Override
     public void update(long time) {
+        if (this.skipExperienceScan) {
+            this.skipExperienceScan = false;
+            this.experiencePickupCooldown.refreshLastUpdate(time);
+        }
+
         super.update(time);
 
         if (this.isRemoved()) return;
@@ -101,6 +107,10 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
             this.refreshPosition(this.position, false, true);
             this.previousPosition = previous;
         }
+    }
+
+    public void skipNextExperienceScan() {
+        this.skipExperienceScan = true;
     }
 
     @Override

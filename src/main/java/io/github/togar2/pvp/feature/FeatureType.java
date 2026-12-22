@@ -22,6 +22,7 @@ import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.food.FoodFeature;
 import io.github.togar2.pvp.feature.food.RegenerationFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
+import io.github.togar2.pvp.feature.item.ExperienceFeature;
 import io.github.togar2.pvp.feature.item.ItemDropFeature;
 import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
 import io.github.togar2.pvp.feature.potion.PotionFeature;
@@ -41,6 +42,7 @@ import io.github.togar2.pvp.utils.CombatVersion;
  * @param <F> the class of the feature
  */
 public record FeatureType<F extends CombatFeature>(String name, F defaultFeature) {
+    public static final FeatureType<ExperienceFeature> EXPERIENCE = of("EXPERIENCE", ExperienceFeature.NO_OP);
     public static final FeatureType<ItemDropFeature> ITEM_DROP = of("ITEM_DROP", ItemDropFeature.NO_OP);
 	public static final FeatureType<CombatVersion> VERSION = of("VERSION", CombatVersion.MODERN);
 	public static final FeatureType<ArmorFeature> ARMOR = of("ARMOR", ArmorFeature.NO_OP);
