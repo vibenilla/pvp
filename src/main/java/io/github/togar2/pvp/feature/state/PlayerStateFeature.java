@@ -5,7 +5,7 @@ import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.instance.block.Block;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Combat feature which handles certain player states. For now this is only climbing.
@@ -18,8 +18,8 @@ public interface PlayerStateFeature extends CombatFeature {
         }
 
         @Override
-        public Block getLastClimbedBlock(LivingEntity entity) {
-            return Block.AIR;
+        public @Nullable Block getLastClimbedBlock(LivingEntity entity) {
+            return null;
         }
 
         @Override
@@ -31,6 +31,8 @@ public interface PlayerStateFeature extends CombatFeature {
     boolean isClimbing(LivingEntity entity);
 
     @Nullable Block getLastClimbedBlock(LivingEntity entity);
+
+    default void clearLastClimbedBlock(LivingEntity entity) {}
 
     Vec getKnownMovement(Entity entity);
 }

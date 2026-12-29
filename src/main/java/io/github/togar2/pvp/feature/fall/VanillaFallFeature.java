@@ -124,7 +124,11 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
             if (climbing) this.resetFallDistance(player);
 
-            this.handleFallDamage(player, movement.from(), movement.to(), movement.grounded());
+            try {
+                this.handleFallDamage(player, movement.from(), movement.to(), movement.grounded());
+            } finally {
+                if (movement.grounded()) this.playerStateFeature.clearLastClimbedBlock(player);
+            }
 
             if (movement.to().y() > movement.from().y()) this.resetFallDistance(player);
 

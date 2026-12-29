@@ -51,8 +51,9 @@ public class CombatManager {
 
     public @Nullable String getFallLocation(PlayerStateFeature playerStateFeature) {
         var lastClimbedBlock = playerStateFeature.getLastClimbedBlock(this.player);
+
         if (lastClimbedBlock == null) {
-            if (FluidUtil.isTouchingWater(this.player)) return "water";
+            if (this.player.getInstance() != null && FluidUtil.isTouchingWater(this.player)) return "water";
 
             return null;
         }

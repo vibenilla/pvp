@@ -5,7 +5,9 @@ import io.github.togar2.pvp.feature.RegistrableFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.player.AcceptedMovement;
 import io.github.togar2.pvp.utils.BlockUtil;
+import io.github.togar2.pvp.utils.ChunkBlockGetter;
 import net.minestom.server.MinecraftServer;
+import net.minestom.server.coordinate.BlockVec;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.GameMode;
@@ -13,6 +15,7 @@ import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.metadata.other.BoatMeta;
 import net.minestom.server.event.EventNode;
+import net.minestom.server.event.player.PlayerRespawnEvent;
 import net.minestom.server.event.player.PlayerTickEndEvent;
 import net.minestom.server.event.player.PlayerSpawnEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
@@ -34,6 +37,7 @@ public class VanillaPlayerStateFeature implements PlayerStateFeature, Registrabl
     public static final Tag<Block> LAST_CLIMBED_BLOCK = Tag.Transient("lastClimbedBlock");
     public static final Tag<Vec> MOVEMENT_THIS_TICK = Tag.Transient("movementThisTick");
     public static final Tag<Vec> KNOWN_MOVEMENT = Tag.Transient("knownMovement");
+    private static final Tag<BlockVec> LAST_CLIMBED_POSITION = Tag.Transient("pvp:lastClimbedPosition");
     private static final Tag<Integer> CONTROLLER = Tag.Transient("pvp:movementController");
 
     @Override
@@ -45,8 +49,9 @@ public class VanillaPlayerStateFeature implements PlayerStateFeature, Registrabl
 
             if (subject != player) {
                 subject.setTag(CONTROLLER, player.getEntityId());
-            } else if (this.isClimbing(player)) {
+            } else if (!movement.grounded() && this.isClimbing(player)) {
                 player.setTag(LAST_CLIMBED_BLOCK, player.getInstance().getBlock(movement.to()));
+                player.setTag(LAST_CLIMBED_POSITION, movement.to().asBlockVec());
             }
 
             player.setTag(KNOWN_MOVEMENT, delta);
@@ -54,15 +59,15 @@ public class VanillaPlayerStateFeature implements PlayerStateFeature, Registrabl
         });
         node.addListener(PlayerSpawnEvent.class, event -> {
             var player = event.getPlayer();
+            this.clearLastClimbedBlock(player);
             player.removeTag(MOVEMENT_THIS_TICK);
             player.removeTag(KNOWN_MOVEMENT);
         });
+        node.addListener(PlayerRespawnEvent.class, event -> this.clearLastClimbedBlock(event.getPlayer()));
         node.addListener(PlayerTickEvent.class, event -> {
             var player = event.getPlayer();
 
-            if (player.isOnGround() && player.hasTag(LAST_CLIMBED_BLOCK)) {
-                player.scheduleNextTick(p -> p.removeTag(LAST_CLIMBED_BLOCK));
-            }
+            if (player.isOnGround()) this.clearLastClimbedBlock(player);
         });
         node.addListener(PlayerTickEndEvent.class, event -> {
             var player = event.getPlayer();
@@ -126,6 +131,20 @@ public class VanillaPlayerStateFeature implements PlayerStateFeature, Registrabl
 
     @Override
     public @Nullable Block getLastClimbedBlock(LivingEntity entity) {
-        return entity.getTag(LAST_CLIMBED_BLOCK);
+        var block = entity.getTag(LAST_CLIMBED_BLOCK);
+        var position = entity.getTag(LAST_CLIMBED_POSITION);
+        var instance = entity.getInstance();
+
+        if (block == null || position == null || instance == null) return block;
+
+        return new ChunkBlockGetter(instance, entity.getChunk(), block).getBlock(position);
+    }
+
+    @Override
+    public void clearLastClimbedBlock(LivingEntity entity) {
+        if (!entity.hasTag(LAST_CLIMBED_BLOCK) && !entity.hasTag(LAST_CLIMBED_POSITION)) return;
+
+        entity.removeTag(LAST_CLIMBED_BLOCK);
+        entity.removeTag(LAST_CLIMBED_POSITION);
     }
 }
