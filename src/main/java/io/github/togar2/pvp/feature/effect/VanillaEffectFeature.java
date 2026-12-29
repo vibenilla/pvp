@@ -672,44 +672,24 @@ public class VanillaEffectFeature implements EffectFeature, RegistrableFeature {
 
     @Override
     public void addArrowEffects(LivingEntity entity, Arrow arrow) {
-        var potionContents = arrow.getPotion();
         var durationScale = arrow.getPotionDurationScale();
 
-        var combatPotionType = CombatPotionTypes.get(potionContents.potion());
-        if (combatPotionType != null) {
-            for (var potion : combatPotionType.getEffects(this.version)) {
-                var combatPotionEffect = CombatPotionEffects.get(potion.effect());
-                if (combatPotionEffect.isInstant()) {
-                    combatPotionEffect.applyInstantEffect(arrow, null,
-                            entity, potion.amplifier(), 1.0, this.exhaustionFeature, this.foodFeature);
-                } else {
-                    var duration = Math.max((int) (potion.duration() * durationScale), 1);
-                    entity.addEffect(new Potion(potion.effect(), potion.amplifier(), duration, potion.flags()));
-                }
+        for (var potion : this.getAllPotions(arrow.getPotion())) {
+            var effect = CombatPotionEffects.get(potion.effect());
+
+            if (this.version.legacy() && effect.isInstant()) {
+                effect.applyInstantEffect(arrow, null, entity, potion.amplifier(), 1.0, this.exhaustionFeature, this.foodFeature);
+                continue;
             }
+
+            var duration = potion.duration();
+
+            if (this.version.legacy() || duration != Potion.INFINITE_DURATION && duration != 0) {
+                duration = Math.max((int) Math.floor(duration * durationScale), 1);
+            }
+
+            entity.addEffect(new Potion(potion.effect(), potion.amplifier(), duration, potion.flags()));
         }
-
-        if (potionContents.customEffects().isEmpty()) return;
-
-        potionContents.customEffects().stream().map(customPotion ->
-                        new Potion(Objects.requireNonNull(customPotion.id()),
-                                (byte)customPotion.amplifier(), customPotion.duration(),
-                                PotionFlags.create(
-                                        customPotion.isAmbient(),
-                                        customPotion.showParticles(),
-                                        customPotion.showIcon()
-                                )))
-                .forEach(potion -> {
-                    var combatPotionEffect = CombatPotionEffects.get(potion.effect());
-                    if (combatPotionEffect.isInstant()) {
-                        combatPotionEffect.applyInstantEffect(arrow, null,
-                                entity, potion.amplifier(), 1.0, this.exhaustionFeature, this.foodFeature);
-                    } else {
-                        var duration = Math.max((int) (potion.duration() * durationScale), 1);
-                        entity.addEffect(new Potion(potion.effect(), potion.amplifier(),
-                                duration, potion.flags()));
-                    }
-                });
     }
 
     @Override
