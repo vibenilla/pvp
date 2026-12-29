@@ -26,6 +26,7 @@ import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.SendablePacket;
 import net.minestom.server.network.packet.server.play.EntityMetaDataPacket;
+import net.minestom.server.network.packet.server.play.UpdateHealthPacket;
 import net.minestom.server.network.player.GameProfile;
 import net.minestom.server.network.player.PlayerConnection;
 import net.minestom.server.potion.PotionEffect;
@@ -46,6 +47,7 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     private long nextPositionUpdate;
     private boolean positionPending;
     private boolean processingPackets;
+    private boolean deferringHealth;
     private boolean velocityUpdate;
     private boolean horizontalCollision;
     private boolean skipExperienceScan;
@@ -135,6 +137,31 @@ public class CombatPlayerImpl extends Player implements CombatPlayer {
     @Override
     public boolean hasPredictableViewers() {
         return !CombatRule.FAST_TRACKING.on(this) && super.hasPredictableViewers();
+    }
+
+    @Override
+    public void setHealth(float health) {
+        if (this.deferringHealth || health >= this.getHealth() || PACKET_UPDATES.get() == null) {
+            super.setHealth(health);
+            return;
+        }
+
+        this.deferringHealth = true;
+
+        try {
+            super.setHealth(Math.max(0.0F, health));
+        } finally {
+            this.deferringHealth = false;
+        }
+
+        this.sendPacket(new UpdateHealthPacket(this.getHealth(), this.getFood(), this.getFoodSaturation()));
+    }
+
+    @Override
+    public void sendPacket(SendablePacket packet) {
+        if (this.deferringHealth && packet instanceof UpdateHealthPacket) return;
+
+        super.sendPacket(packet);
     }
 
     @Override
