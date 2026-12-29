@@ -172,6 +172,7 @@ public class VanillaBlockFeature implements BlockFeature {
             );
 
             if (entity.getItemInHand(hand).isAir()) {
+                blocksAttacks = null;
                 entity.refreshActiveHand(false, hand == PlayerHand.OFF, false);
 
                 if (entity instanceof Player player) player.clearItemUse();
@@ -183,8 +184,7 @@ public class VanillaBlockFeature implements BlockFeature {
 
         if (blockedDamage > 0.0F && !RegistryTags.contains(projectiles, damage.getType())
                 && damage.getSource() instanceof LivingEntity attacker) {
-            this.takeShieldHit(entity, attacker, entity.getItemInHand(hand).get(DataComponents.BLOCKS_ATTACKS),
-                fullyBlocked, damageBlockEvent.knockbackAttacker());
+            this.takeShieldHit(entity, attacker, blocksAttacks, fullyBlocked, damageBlockEvent.knockbackAttacker());
         }
 
         var bypassesCooldown = registry.getTag(Key.key("minecraft:bypasses_cooldown"));

@@ -175,7 +175,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         var pending = damage.getTag(DELIVERY);
 
         if (pending != null) {
-            this.finishDamage(event, damageType, pending.playSounds(), pending.sentPacket(), null, null, pending.healthDamage());
+            this.finishDamage(event, damageType, pending.playSounds(), pending.excludeVictim(), null, null, pending.healthDamage());
             return;
         }
 
@@ -215,8 +215,12 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
         var incoming = Math.max(0.0F, damage.getAmount());
         damage.setAmount(incoming);
-        var fullyBlocked = this.blockFeature.isDamageBlocked(entity, damage) && this.blockFeature.applyBlock(entity, damage);
+        var canBlock = this.blockFeature.isDamageBlocked(entity, damage);
+        var metadata = canBlock && this.version.modern() ? entity.getLivingEntityMeta() : null;
+        var blockingHand = metadata != null && metadata.isHandActive() ? metadata.getActiveHand() : null;
+        var fullyBlocked = canBlock && this.blockFeature.applyBlock(entity, damage);
         var blocked = fullyBlocked || damage.getAmount() < incoming;
+        var blockingItemBroke = blocked && blockingHand != null && entity.getItemInHand(blockingHand).isAir();
 
         var amount = damage.getAmount();
 
@@ -279,7 +283,8 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         entity.setTag(LAST_DAMAGE_AMOUNT, amountBeforeProcessing);
 
         var velocityBeforeKnockback = entity.getVelocity();
-        var sendDamage = hurtSoundAndAnimation && !blocked && finalDamageEvent.shouldAnimate();
+        var sendDamage = hurtSoundAndAnimation && (!blocked || blockingItemBroke) && finalDamageEvent.shouldAnimate();
+        var excludeVictim = sendDamage || blocked && this.version.modern();
         var markHurt = hurtSoundAndAnimation && !fullyBlocked && !this.hasDamageTag(damage, "no_impact");
         var knockback = hurtSoundAndAnimation && !fullyBlocked && !this.hasDamageTag(damage, "no_knockback");
 
@@ -313,7 +318,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
             }
 
             if (hurtSoundAndAnimation) {
-                this.playDamageSounds(entity, damage, sound, false, false);
+                this.playDamageSounds(entity, damage, sound, excludeVictim, false);
             }
 
             event.setCancelled(true);
@@ -323,16 +328,16 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         var healthDamage = Math.max(0.0F, damage.getAmount() - EntityUtil.getAbsorption(entity));
 
         if (entity instanceof Player player && healthDamage >= player.getHealth()
-                && this.deferLethalHit(player, damage, damageType, healthDamage, hurtSoundAndAnimation, sendDamage)) {
+                && this.deferLethalHit(player, damage, damageType, healthDamage, hurtSoundAndAnimation, excludeVictim)) {
             damage.setAmount(0.0F);
             return;
         }
 
-        this.finishDamage(event, damageType, hurtSoundAndAnimation, sendDamage, sound,
+        this.finishDamage(event, damageType, hurtSoundAndAnimation, excludeVictim, sound,
                 knockback ? velocityBeforeKnockback : null, healthDamage);
     }
 
-    private boolean deferLethalHit(Player player, Damage damage, DamageType type, float healthDamage, boolean playSounds, boolean sentPacket) {
+    private boolean deferLethalHit(Player player, Damage damage, DamageType type, float healthDamage, boolean playSounds, boolean excludeVictim) {
         if (!CombatRule.ANTI_GHOST.on(player) || this.totemFeature == TotemFeature.NO_OP || damage.getAmount() > 500.0F
                 || this.bypassesInvulnerability(type) || player.getItemInMainHand().has(DataComponents.DEATH_PROTECTION)
                 || player.getItemInOffHand().has(DataComponents.DEATH_PROTECTION)) {
@@ -362,7 +367,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
             var amount = player.getHealth() + player.getAdditionalHearts();
             delivery.setAmount(amount - player.getAdditionalHearts() < player.getHealth() ? Math.nextUp(amount) : amount);
-            delivery.setTag(DELIVERY, new DeferredHit(healthDamage, playSounds, sentPacket, recordDamage));
+            delivery.setTag(DELIVERY, new DeferredHit(healthDamage, playSounds, excludeVictim, recordDamage));
 
             try {
                 player.damage(delivery);
@@ -373,7 +378,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         return true;
     }
 
-    private void finishDamage(EntityDamageEvent event, DamageType damageType, boolean playSounds, boolean sentPacket,
+    private void finishDamage(EntityDamageEvent event, DamageType damageType, boolean playSounds, boolean excludeVictim,
                               @Nullable SoundEvent sound, @Nullable Vec previousVelocity, float recordedDamage) {
         var entity = event.getEntity();
         var damage = event.getDamage();
@@ -425,7 +430,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         }
 
         if (playSounds) {
-            this.playDamageSounds(entity, damage, sound, sentPacket, lethal);
+            this.playDamageSounds(entity, damage, sound, excludeVictim, lethal);
         }
     }
 
@@ -450,7 +455,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         }
     }
 
-    private void playDamageSounds(LivingEntity entity, Damage damage, @Nullable SoundEvent sound, boolean sentPacket, boolean lethal) {
+    private void playDamageSounds(LivingEntity entity, Damage damage, @Nullable SoundEvent sound, boolean excludeVictim, boolean lethal) {
         if (entity.isSilent()) {
             return;
         }
@@ -462,7 +467,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
             var pitch = entity instanceof Player ? 1.0F : (random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F;
             var packet = new SoundEffectPacket(sound, source, entity.getPosition(), 1.0F, pitch, random.nextLong());
 
-            if (sentPacket && entity instanceof Player) {
+            if (excludeVictim && entity instanceof Player) {
                 entity.sendPacketToViewers(packet);
             } else {
                 entity.sendPacketToViewersAndSelf(packet);
@@ -506,6 +511,6 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         };
     }
 
-    private record DeferredHit(float healthDamage, boolean playSounds, boolean sentPacket, Runnable recordDamage) {
+    private record DeferredHit(float healthDamage, boolean playSounds, boolean excludeVictim, Runnable recordDamage) {
     }
 }
