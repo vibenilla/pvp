@@ -11,6 +11,7 @@ import io.github.togar2.pvp.feature.armor.ArmorFeature;
 import io.github.togar2.pvp.feature.block.BlockFeature;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
+import io.github.togar2.pvp.feature.config.PlayerInitReason;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
@@ -60,7 +61,7 @@ import java.util.concurrent.ThreadLocalRandom;
  */
 public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
     public static final DefinedFeature<VanillaDamageFeature> DEFINED = new DefinedFeature<>(
-            FeatureType.DAMAGE, VanillaDamageFeature::new,
+            FeatureType.DAMAGE, VanillaDamageFeature::new, VanillaDamageFeature::initPlayer,
             FeatureType.DIFFICULTY, FeatureType.BLOCK, FeatureType.ARMOR, FeatureType.TOTEM,
             FeatureType.EXHAUSTION, FeatureType.KNOCKBACK, FeatureType.TRACKING,
             FeatureType.ITEM_DAMAGE, FeatureType.ENCHANTMENT, FeatureType.VERSION
@@ -89,6 +90,14 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
     public VanillaDamageFeature(FeatureConfiguration configuration) {
         this.configuration = configuration;
+    }
+
+    private static void initPlayer(Player player, PlayerInitReason reason) {
+        if (reason != PlayerInitReason.RESPAWN) return;
+
+        player.removeTag(NEW_DAMAGE_TIME);
+        player.removeTag(LAST_DAMAGE_AMOUNT);
+        player.removeTag(HURT_MARKED);
     }
 
     public static boolean markedHurt(LivingEntity entity) {
