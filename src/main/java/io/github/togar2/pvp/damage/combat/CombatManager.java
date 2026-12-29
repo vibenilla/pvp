@@ -1,6 +1,5 @@
 package io.github.togar2.pvp.damage.combat;
 
-import io.github.togar2.pvp.damage.DamageTypeInfo;
 import io.github.togar2.pvp.feature.fall.FallFeature;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.utils.EntityUtil;
@@ -15,24 +14,16 @@ import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
-import net.minestom.server.entity.damage.DamageType;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.play.EndCombatEventPacket;
 import net.minestom.server.network.packet.server.play.EnterCombatEventPacket;
-import org.jetbrains.annotations.NotNull;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
 
 public class CombatManager {
-    private static final Component BAD_RESPAWN_POINT_MESSAGE = Component.text("[")
-            .append(Component.translatable("death.attack.badRespawnPoint.link")
-                    .clickEvent(ClickEvent.openUrl("https://bugs.mojang.com/browse/MCPE-28723"))
-                    .hoverEvent(HoverEvent.showText(Component.text("MCPE-28723"))))
-            .append(Component.text("]"));
-
     private static final int HURT_MEMORY_TICKS = 100;
 
     private final List<CombatEntry> entries = new ArrayList<>();
@@ -119,20 +110,29 @@ public class CombatManager {
             return Component.translatable("death.attack.generic", this.getEntityName());
         }
 
-        CombatEntry heaviestFall = null;
         var lastEntry = this.entries.getLast();
-        var lastInfo = DamageTypeInfo.of(lastEntry.damage().getType());
+        var damageType = MinecraftServer.getDamageTypeRegistry().get(lastEntry.damage().getType());
 
-        var fall = false;
-        if (lastInfo.fall()) {
-            heaviestFall = this.getHeaviestFall();
-            fall = heaviestFall != null;
+        if (damageType == null) return Component.empty();
+
+        var messageKey = "death.attack." + damageType.messageId();
+
+        if ("fall_variants".equals(damageType.deathMessageType())) {
+            var heaviestFall = this.getHeaviestFall();
+
+            if (heaviestFall != null) return this.getFallMessage(heaviestFall, lastEntry);
+        } else if ("intentional_game_design".equals(damageType.deathMessageType())) {
+            var link = Component.translatable("chat.square_brackets", Component.translatable(messageKey + ".link"))
+                    .clickEvent(ClickEvent.openUrl("https://bugs.mojang.com/browse/MCPE-28723"))
+                    .hoverEvent(HoverEvent.showText(Component.text("MCPE-28723")));
+            return Component.translatable(messageKey + ".message", this.getEntityName(), link);
         }
 
-        if (!fall) return this.getAttackDeathMessage(lastEntry.damage());
+        return this.getAttackDeathMessage(messageKey, lastEntry.damage());
+    }
 
-        var heaviestFallInfo = DamageTypeInfo.of(heaviestFall.damage().getType());
-        if (heaviestFallInfo.fall() || heaviestFallInfo.outOfWorld()) {
+    private Component getFallMessage(CombatEntry heaviestFall, CombatEntry lastEntry) {
+        if (heaviestFall.isFall()) {
             return Component.translatable("death.fell.accident." + heaviestFall.getMessageFallLocation(), this.getEntityName());
         }
 
@@ -158,15 +158,7 @@ public class CombatManager {
         }
     }
 
-    private Component getAttackDeathMessage(@NotNull Damage damage) {
-        if (damage.getType() == DamageType.BAD_RESPAWN_POINT) {
-            return Component.translatable("death.attack.badRespawnPoint.message", this.getEntityName(), BAD_RESPAWN_POINT_MESSAGE);
-        }
-
-        var damageType = MinecraftServer.getDamageTypeRegistry().get(damage.getType());
-        if (damageType == null) return Component.empty();
-        var id = "death.attack." + damageType.messageId();
-
+    private Component getAttackDeathMessage(String id, Damage damage) {
         var source = damage.getSource();
         var attacker = damage.getAttacker();
 
@@ -206,39 +198,29 @@ public class CombatManager {
     }
 
     public @Nullable CombatEntry getHeaviestFall() {
-        CombatEntry mostDamageEntry = null;
-        CombatEntry highestFallEntry = null;
+        var knockOffIndex = -1;
+        var alternativeIndex = -1;
         var mostDamage = 0.0F;
         var highestFall = 0.0;
 
         for (var index = 0; index < this.entries.size(); index++) {
             var entry = this.entries.get(index);
-            var info = DamageTypeInfo.of(entry.damage().getType());
+            var fallDistance = entry.getFallDistance();
 
-            if ((info.fall() || info.outOfWorld())
-                    && entry.getFallDistance() > 0.0 && (mostDamageEntry == null || entry.getFallDistance() > highestFall)) {
-                if (index > 0) {
-                    mostDamageEntry = this.entries.get(index - 1);
-                } else {
-                    mostDamageEntry = entry;
-                }
-
-                highestFall = entry.getFallDistance();
+            if (entry.isFall() && fallDistance > highestFall) {
+                knockOffIndex = Math.max(0, index - 1);
+                highestFall = fallDistance;
             }
 
-            if (entry.fallLocation() != null && (highestFallEntry == null || entry.damage().getAmount() > mostDamage)) {
-                highestFallEntry = entry;
+            if (entry.fallLocation() != null && (alternativeIndex < 0 || entry.damage().getAmount() > mostDamage)) {
+                alternativeIndex = index;
                 mostDamage = entry.damage().getAmount();
             }
         }
 
-        if (highestFall > 5.0 && mostDamageEntry != null) {
-            return mostDamageEntry;
-        } else if (mostDamage > 5.0F) {
-            return highestFallEntry;
-        } else {
-            return null;
-        }
+        if (highestFall > 5.0) return this.entries.get(knockOffIndex);
+
+        return mostDamage > 5.0F ? this.entries.get(alternativeIndex) : null;
     }
 
     public long getCombatDuration() {
