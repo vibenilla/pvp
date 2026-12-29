@@ -20,6 +20,7 @@ import net.minestom.server.item.component.AttackRange;
 import net.minestom.server.network.packet.server.play.ParticlePacket;
 import net.minestom.server.particle.Particle;
 import net.minestom.server.sound.SoundEvent;
+import net.minestom.server.utils.PacketSendingUtils;
 
 final class AttackEffects {
     private AttackEffects() {
@@ -86,18 +87,22 @@ final class AttackEffects {
         }
     }
 
-    static void showDamage(Entity target, float previousHealth) {
-        if (!(target instanceof LivingEntity living)) return;
+    static void showDamage(LivingEntity attacker, Entity target, float previousHealth, double previousHeight) {
+        if (!(attacker instanceof Player) || !(target instanceof LivingEntity living)) return;
 
         var damage = previousHealth - living.getHealth();
+        var instance = attacker.getInstance();
 
-        if (damage <= 2.0F) return;
+        if (instance == null || !(damage > 2.0F)) return;
 
-        var position = living.getPosition();
-        living.sendPacketToViewersAndSelf(new ParticlePacket(
+        var height = living.isDead() ? previousHeight : living.getBoundingBox().height();
+        var position = living.getPosition().add(0.0, height * 0.5, 0.0);
+        var packet = new ParticlePacket(
             Particle.DAMAGE_INDICATOR, false, false,
-            position.x(), position.y() + living.getBoundingBox().height() * 0.5, position.z(),
+            position.x(), position.y(), position.z(),
             0.1F, 0.0F, 0.1F, 0.2F, (int) (damage * 0.5)
-        ));
+        );
+        PacketSendingUtils.sendGroupedPacket(instance.getPlayers(), packet, player -> player.getInstance() == instance
+                && player.getPosition().asBlockVec().add(0.5).distanceSquared(position) < 32.0 * 32.0);
     }
 }

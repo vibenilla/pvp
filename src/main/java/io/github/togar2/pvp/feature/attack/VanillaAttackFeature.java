@@ -157,6 +157,7 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
                 && this.smashAttackFeature.canSmashAttack(attacker);
 
         var originalHealth = target instanceof LivingEntity living ? living.getHealth() : 0.0F;
+        var originalHeight = target.getBoundingBox().height();
         var damageType = attackingItem.get(DataComponents.DAMAGE_TYPE, smashAttack ? DamageType.MACE_SMASH
             : attacker instanceof Player ? DamageType.PLAYER_ATTACK : DamageType.MOB_ATTACK);
         var damageSucceeded = AttackEffects.hit(this.knockbackFeature, attacker, target,
@@ -211,7 +212,7 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
                 this.itemDamageFeature.damageEquipment(attacker, slot, weapon.itemDamagePerAttack());
             }
 
-            AttackEffects.showDamage(living, originalHealth);
+            AttackEffects.showDamage(attacker, living, originalHealth, originalHeight);
         } else {
             this.enchantmentFeature.onTargetDamaged(attacker, target, attackingItem);
         }

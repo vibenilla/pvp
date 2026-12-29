@@ -250,6 +250,7 @@ public final class VanillaSpearFeature implements SpearFeature, RegistrableFeatu
         if (knockback && AttackEffects.deflect(player, target, true)) return true;
 
         var previousHealth = target instanceof LivingEntity living ? living.getHealth() : 0.0F;
+        var previousHeight = target.getBoundingBox().height();
         var beforeHit = target.getVelocity();
         var damageType = stack.get(DataComponents.DAMAGE_TYPE, DamageType.PLAYER_ATTACK);
         var source = new Damage(damageType, player, player, null, baseDamage + bonus);
@@ -288,7 +289,7 @@ public final class VanillaSpearFeature implements SpearFeature, RegistrableFeatu
             this.itemDamageFeature.damageEquipment(player, slot, weapon.itemDamagePerAttack());
         }
 
-        AttackEffects.showDamage(target, previousHealth);
+        AttackEffects.showDamage(player, target, previousHealth, previousHeight);
         this.exhaustionFeature.addAttackExhaustion(player);
         return true;
     }
