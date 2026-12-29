@@ -1,6 +1,7 @@
 package io.github.togar2.pvp.utils;
 
 import net.kyori.adventure.text.Component;
+import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
@@ -86,20 +87,40 @@ public class EntityUtil {
 		item.setInstance(Objects.requireNonNull(entity.getInstance()), entity.getPosition().add(0, up, 0));
 	}
 
-	public static Component getName(Entity entity) {
-		HoverEvent<HoverEvent.ShowEntity> hoverEvent = HoverEvent.showEntity(entity.getEntityType().key(), entity.getUuid());
-		var customName = entity.get(DataComponents.CUSTOM_NAME);
-		if (customName != null) {
-			return customName.hoverEvent(hoverEvent);
-		} else if (entity instanceof Player) {
-			return ((Player) entity).getName().hoverEvent(hoverEvent);
-		} else {
-			// Use entity type without underscores and starting with capital letter
-			String name = entity.getEntityType().key().value().replace('_', ' ');
-			name = name.substring(0, 1).toUpperCase() + name.substring(1).toLowerCase();
-			return Component.text(name).hoverEvent(hoverEvent);
-		}
-	}
+    public static Component getName(Entity entity) {
+        var name = entity.get(DataComponents.CUSTOM_NAME);
+
+        if (name != null) {
+            name = removeClickEvents(name);
+        } else if (entity instanceof Player player) {
+            name = player.getName();
+        } else {
+            name = Component.translatable(entity.getEntityType().translationKey());
+        }
+
+        var displayName = name;
+        var team = entity instanceof LivingEntity living ? living.getTeam() : null;
+
+        if (team != null) {
+            var color = team.getTeamColor();
+            displayName = Component.empty().append(team.getPrefix()).append(name).append(team.getSuffix());
+
+            if (color != null) displayName = displayName.color(color.textColor());
+        }
+
+        displayName = displayName.hoverEvent(HoverEvent.showEntity(entity.getEntityType().key(), entity.getUuid(), name));
+
+        if (entity instanceof Player player) {
+            var username = player.getUsername();
+            return displayName.insertion(username).clickEvent(ClickEvent.suggestCommand("/tell " + username + " "));
+        }
+
+        return displayName.insertion(entity.getUuid().toString());
+    }
+
+    private static Component removeClickEvents(Component name) {
+        return name.clickEvent(null).children(name.children().stream().map(EntityUtil::removeClickEvents).toList());
+    }
 
 	public static void setLastDamage(LivingEntity livingEntity, Damage lastDamage) {
 		// Use reflection to set lastDamage field
