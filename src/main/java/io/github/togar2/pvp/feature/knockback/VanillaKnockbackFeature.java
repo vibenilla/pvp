@@ -42,6 +42,28 @@ public class VanillaKnockbackFeature implements KnockbackFeature {
         this.configuration = configuration;
     }
 
+    private static double hurtAngle(double x, double z) {
+        var lengthSquared = x * x + z * z;
+
+        if (Double.isNaN(lengthSquared)) return Double.NaN;
+
+        var steep = Math.abs(z) > Math.abs(x);
+        var estimate = Double.longBitsToDouble(6910469410427058090L - (Double.doubleToRawLongBits(lengthSquared) >> 1));
+        var inverseLength = estimate * (1.5 - 0.5 * lengthSquared * estimate * estimate);
+        var majorAxis = Math.abs(steep ? z : x) * inverseLength;
+        var minorAxis = Math.abs(steep ? x : z) * inverseLength;
+        var sine = Math.rint(minorAxis * 256.0) / 256.0;
+        var angle = Math.asin(sine);
+        var difference = minorAxis * Math.cos(angle) - majorAxis * sine;
+        angle += (6.0 + difference * difference) * difference * (1.0 / 6.0);
+
+        if (steep) angle = Math.PI / 2.0 - angle;
+
+        if (x < 0.0) angle = Math.PI - angle;
+
+        return z < 0.0 ? -angle : angle;
+    }
+
     @Override
     public void initDependencies() {
         this.version = this.configuration.get(FeatureType.VERSION);
@@ -240,8 +262,8 @@ public class VanillaKnockbackFeature implements KnockbackFeature {
         return target.isOnGround() ? Math.min(values.verticalLimit(), velocity / 2.0 + values.vertical()) : velocity;
     }
 
-    protected void sendDirectionalEvent(Player player, double dx, double dz) {
-        var hurtDir = (float) (Math.toDegrees(Math.atan2(dz, dx)) - player.getPosition().yaw());
-        player.sendPacket(new HitAnimationPacket(player.getEntityId(), hurtDir));
+    protected void sendDirectionalEvent(Player player, double x, double z) {
+        var direction = (float) (hurtAngle(x, z) * 180.0F / (float) Math.PI - player.getPosition().yaw());
+        player.sendPacket(new HitAnimationPacket(player.getEntityId(), direction));
     }
 }
