@@ -89,6 +89,13 @@ public class VanillaDeathMessageFeature implements TrackingFeature, RegistrableF
     }
 
     @Override
+    public void recordAttacker(Player player, Damage damage) {
+        var attacker = damage.getAttacker();
+
+        if (attacker != null) player.getTag(COMBAT_MANAGER).recordAttacker(attacker.getEntityId(), damage);
+    }
+
+    @Override
     public Runnable deferDamage(Player player, Damage damage) {
         var manager = player.getTag(COMBAT_MANAGER);
         var attacker = damage.getAttacker();

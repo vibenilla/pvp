@@ -299,6 +299,10 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         entity.setTag(HURT_MARKED, markHurt);
 
         if (fullyBlocked) {
+            if (entity instanceof Player player && this.version.modern()) {
+                this.trackingFeature.recordAttacker(player, damage);
+            }
+
             if (hurtSoundAndAnimation) {
                 this.playDamageSounds(entity, damage, sound, false, false);
             }
@@ -432,6 +436,8 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         } else if (healthDamage > 0.0F || this.version.legacy()) {
             var snapshot = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), healthDamage);
             this.trackingFeature.recordDamage(player, damage.getAttacker(), snapshot);
+        } else {
+            this.trackingFeature.recordAttacker(player, damage);
         }
     }
 

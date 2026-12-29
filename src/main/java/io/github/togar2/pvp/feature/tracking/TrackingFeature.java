@@ -23,6 +23,8 @@ public interface TrackingFeature extends CombatFeature {
 
     void recordDamage(Player player, @Nullable Entity attacker, Damage damage);
 
+    default void recordAttacker(Player player, Damage damage) {}
+
     default Runnable deferDamage(Player player, Damage damage) {
         return () -> this.recordDamage(player, damage.getAttacker(), damage);
     }

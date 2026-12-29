@@ -5,6 +5,7 @@ import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.utils.EntityUtil;
 import io.github.togar2.pvp.utils.FluidUtil;
 import io.github.togar2.pvp.utils.RegistryTags;
+import net.kyori.adventure.key.Key;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
@@ -16,6 +17,7 @@ import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
+import net.minestom.server.entity.metadata.animal.tameable.WolfMeta;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.component.EnchantmentList;
@@ -26,13 +28,14 @@ import org.jspecify.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.UUID;
 
 public class CombatManager {
     private static final int HURT_MEMORY_TICKS = 100;
 
     private final List<CombatEntry> entries = new ArrayList<>();
     private final Player player;
-    private int lastHurtByPlayer = -1;
+    private @Nullable UUID lastHurtByPlayer;
     private int lastHurtByPlayerMemoryTicks;
     private int lastHurtByMob = -1;
     private long lastHurtByMobTick;
@@ -89,17 +92,9 @@ public class CombatManager {
     public void recordDamage(int attackerId, CombatEntry entry) {
         this.recheckStatus();
         this.entries.add(entry);
+        this.recordAttacker(attackerId, entry.damage());
 
         var now = this.player.getAliveTicks();
-
-        if (entry.getAttacker() instanceof LivingEntity attacker) {
-            this.lastHurtByMob = attackerId;
-            this.lastHurtByMobTick = now;
-            if (attacker instanceof Player) {
-                this.lastHurtByPlayer = attackerId;
-                this.lastHurtByPlayerMemoryTicks = HURT_MEMORY_TICKS;
-            }
-        }
         this.lastDamageTick = now;
         this.takingDamage = true;
 
@@ -109,6 +104,25 @@ public class CombatManager {
             this.combatEndTick = now;
 
             this.onEnterCombat();
+        }
+    }
+
+    public void recordAttacker(int attackerId, Damage damage) {
+        if (!(damage.getAttacker() instanceof LivingEntity attacker)) return;
+
+        var noAnger = MinecraftServer.getDamageTypeRegistry().getTag(Key.key("minecraft:no_anger"));
+
+        if (!RegistryTags.contains(noAnger, damage.getType())) {
+            this.lastHurtByMob = attackerId;
+            this.lastHurtByMobTick = this.player.getAliveTicks();
+        }
+
+        if (attacker instanceof Player) {
+            this.lastHurtByPlayer = attacker.getUuid();
+            this.lastHurtByPlayerMemoryTicks = HURT_MEMORY_TICKS;
+        } else if (attacker.getEntityMeta() instanceof WolfMeta wolf && wolf.isTamed()) {
+            this.lastHurtByPlayer = wolf.getOwner();
+            this.lastHurtByPlayerMemoryTicks = this.lastHurtByPlayer == null ? 0 : HURT_MEMORY_TICKS;
         }
     }
 
@@ -194,8 +208,11 @@ public class CombatManager {
     }
 
     private @Nullable LivingEntity getKillCredit() {
-        var player = this.getLivingEntity(this.lastHurtByPlayer);
-        if (player != null) return player;
+        if (this.lastHurtByPlayer != null) {
+            var instance = this.player.getInstance();
+            var attacker = instance == null ? null : instance.getPlayerByUuid(this.lastHurtByPlayer);
+            return attacker != null ? attacker : MinecraftServer.getConnectionManager().getOnlinePlayerByUuid(this.lastHurtByPlayer);
+        }
 
         return this.getLivingEntity(this.lastHurtByMob);
     }
@@ -243,11 +260,10 @@ public class CombatManager {
         if (this.player.isDead() || this.player.getAliveTicks() % 20 == 0)
             this.recheckStatus();
 
-        if (this.lastHurtByPlayer != -1) {
-            var lastPlayer = this.getLivingEntity(this.lastHurtByPlayer);
-            if (lastPlayer == null || lastPlayer.isDead() || --this.lastHurtByPlayerMemoryTicks <= 0) {
-                this.lastHurtByPlayer = -1;
-            }
+        if (this.lastHurtByPlayerMemoryTicks > 0) {
+            this.lastHurtByPlayerMemoryTicks--;
+        } else {
+            this.lastHurtByPlayer = null;
         }
 
         if (this.lastHurtByMob != -1) {
