@@ -5,7 +5,7 @@ import net.kyori.adventure.text.Component;
 import net.minestom.server.entity.Entity;
 import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
-import org.jetbrains.annotations.Nullable;
+import org.jspecify.annotations.Nullable;
 
 /**
  * Combat feature which is used for tracking all the damage to a player and their death message.
@@ -21,7 +21,11 @@ public interface TrackingFeature extends CombatFeature {
 		}
 	};
 
-	void recordDamage(Player player, @Nullable Entity attacker, Damage damage);
+    void recordDamage(Player player, @Nullable Entity attacker, Damage damage);
+
+    default Runnable deferDamage(Player player, Damage damage) {
+        return () -> this.recordDamage(player, damage.getAttacker(), damage);
+    }
 
 	@Nullable
 	Component getDeathMessage(Player player);

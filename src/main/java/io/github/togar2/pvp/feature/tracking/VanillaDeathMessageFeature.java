@@ -1,5 +1,6 @@
 package io.github.togar2.pvp.feature.tracking;
 
+import io.github.togar2.pvp.damage.combat.CombatEntry;
 import io.github.togar2.pvp.damage.combat.CombatManager;
 import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.RegistrableFeature;
@@ -83,8 +84,17 @@ public class VanillaDeathMessageFeature implements TrackingFeature, RegistrableF
 
     @Override
     public void recordDamage(Player player, @Nullable Entity attacker, Damage damage) {
-        var id = attacker == null ? -1 : attacker.getEntityId();
-        player.getTag(COMBAT_MANAGER).recordDamage(id, damage, this.fallFeature, this.playerStateFeature);
+        var attackerId = attacker == null ? -1 : attacker.getEntityId();
+        player.getTag(COMBAT_MANAGER).recordDamage(attackerId, damage, this.fallFeature, this.playerStateFeature);
+    }
+
+    @Override
+    public Runnable deferDamage(Player player, Damage damage) {
+        var manager = player.getTag(COMBAT_MANAGER);
+        var attacker = damage.getAttacker();
+        var attackerId = attacker == null ? -1 : attacker.getEntityId();
+        var entry = new CombatEntry(damage, manager.getFallLocation(this.playerStateFeature), this.fallFeature.getFallDistance(player));
+        return () -> manager.recordDamage(attackerId, entry);
     }
 
     @Override

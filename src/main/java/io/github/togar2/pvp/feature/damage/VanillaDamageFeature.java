@@ -338,6 +338,8 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
         var life = player.getTag(LIFE);
         var instance = player.getInstance();
+        var snapshot = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), healthDamage);
+        var recordDamage = this.trackingFeature.deferDamage(player, snapshot);
         var delivery = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), 0.0F);
         player.scheduler().scheduleTask(() -> {
             if (player.getTag(LIFE) != life || !player.isOnline() || player.isRemoved() || player.isDead()
@@ -347,7 +349,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
 
             var amount = player.getHealth() + player.getAdditionalHearts();
             delivery.setAmount(amount - player.getAdditionalHearts() < player.getHealth() ? Math.nextUp(amount) : amount);
-            delivery.setTag(DELIVERY, new DeferredHit(healthDamage, playSounds, sentPacket));
+            delivery.setTag(DELIVERY, new DeferredHit(healthDamage, playSounds, sentPacket, recordDamage));
 
             try {
                 player.damage(delivery);
@@ -423,7 +425,11 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
             this.exhaustionFeature.addDamageExhaustion(player, type);
         }
 
-        if (healthDamage > 0.0F || this.version.legacy()) {
+        var pending = damage.getTag(DELIVERY);
+
+        if (pending != null) {
+            pending.recordDamage().run();
+        } else if (healthDamage > 0.0F || this.version.legacy()) {
             var snapshot = new Damage(damage.getType(), damage.getSource(), damage.getAttacker(), damage.getSourcePosition(), healthDamage);
             this.trackingFeature.recordDamage(player, damage.getAttacker(), snapshot);
         }
@@ -485,6 +491,6 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         };
     }
 
-    private record DeferredHit(float healthDamage, boolean playSounds, boolean sentPacket) {
+    private record DeferredHit(float healthDamage, boolean playSounds, boolean sentPacket, Runnable recordDamage) {
     }
 }

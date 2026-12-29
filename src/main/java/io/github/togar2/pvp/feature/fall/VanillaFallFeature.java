@@ -33,6 +33,7 @@ import net.minestom.server.event.player.PlayerStopFlyingWithElytraEvent;
 import net.minestom.server.event.player.PlayerStartFlyingWithElytraEvent;
 import net.minestom.server.event.player.PlayerTickEvent;
 import net.minestom.server.event.trait.EntityInstanceEvent;
+import net.minestom.server.instance.Instance;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
 import net.minestom.server.network.packet.server.play.ParticlePacket;
@@ -291,28 +292,29 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
         entity.setTag(FALL_DISTANCE, fallDistance);
 
-        if (!onGround) {
-            return;
-        }
+        if (!onGround) return;
 
-        if (fallDistance <= 0.0) {
-            entity.setTag(FALL_DISTANCE, 0.0);
-            return;
+        try {
+            if (fallDistance > 0.0) this.handleLanding(entity, instance, currPos, newPos, fallDistance);
+        } finally {
+            this.resetFallDistance(entity);
         }
+    }
 
-        var landingPos = getOnPos(entity, currPos, newPos, true, 0.2F);
+    private void handleLanding(LivingEntity entity, Instance instance, Pos previousPosition, Pos position, double fallDistance) {
+        var landingPos = getOnPos(entity, previousPosition, position, true, 0.2F);
         var block = instance.getBlock(landingPos);
         var adjustedFallDistance = this.adjustFallDistance(block, fallDistance);
         var damageModifier = this.getDamageModifier(entity, block);
         var damageType = this.getDamageType(block);
 
-        if (entity.hasTag(EXTRA_FALL_PARTICLES) && entity.getTag(EXTRA_FALL_PARTICLES) && fallDistance > 0.0) {
-            var position = landingPos.asVec().apply(Vec.Operator.FLOOR).add(0.5, 1, 0.5);
+        if (Boolean.TRUE.equals(entity.getTag(EXTRA_FALL_PARTICLES))) {
+            var particlePosition = landingPos.asVec().apply(Vec.Operator.FLOOR).add(0.5, 1, 0.5);
             var particleCount = (int) Math.max(0, Math.min(200, 50 * fallDistance));
 
             entity.sendPacketToViewersAndSelf(new ParticlePacket(
                     Particle.BLOCK.withBlock(block),
-                    position.x(), position.y(), position.z(),
+                    particlePosition.x(), particlePosition.y(), particlePosition.z(),
                     0.3F, 0.3F, 0.3F,
                     0.15F, particleCount
             ));
@@ -320,8 +322,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
             entity.removeTag(EXTRA_FALL_PARTICLES);
         }
 
-        this.sendLandingParticles(entity, newPos, landingPos, block, fallDistance);
-        entity.setTag(FALL_DISTANCE, 0.0);
+        this.sendLandingParticles(entity, position, landingPos, block, fallDistance);
 
         if (block.compare(Block.POWDER_SNOW)) {
             if (fallDistance >= 4.0) this.playFallSound(entity, fallDistance >= 7.0);
@@ -335,17 +336,18 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
 
         if (entity instanceof Player player && player.isAllowFlying()) return;
 
-        var effectiveFallDistance = this.getEffectiveFallDistance(entity, adjustedFallDistance, newPos);
+        var effectiveFallDistance = this.getEffectiveFallDistance(entity, adjustedFallDistance, position);
 
         if (this.isFallDamageImmune(entity)) return;
 
         this.propagateFallDamageToPassengers(entity, effectiveFallDistance, damageModifier, damageType);
 
         var damage = this.getFallDamage(entity, effectiveFallDistance, damageModifier);
+
         if (damage > 0) {
             this.resetCurrentImpulseContext(entity);
             this.playFallSound(entity, damage);
-            this.playBlockFallSound(entity, instance.getBlock(newPos.sub(0.0, 0.2F, 0.0)));
+            this.playBlockFallSound(entity, instance.getBlock(position.sub(0.0, 0.2F, 0.0)));
             entity.damage(damageType, damage);
 
             if (block.compare(Block.HONEY_BLOCK)) this.playBlockFallSound(entity, block);

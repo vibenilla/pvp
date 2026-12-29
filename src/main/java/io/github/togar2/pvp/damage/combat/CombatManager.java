@@ -83,13 +83,16 @@ public class CombatManager {
 
     public void recordDamage(int attackerId, Damage damage,
                              FallFeature fallFeature, PlayerStateFeature playerStateFeature) {
-        this.recheckStatus();
+        this.recordDamage(attackerId, new CombatEntry(damage, this.getFallLocation(playerStateFeature), fallFeature.getFallDistance(this.player)));
+    }
 
-        var entry = new CombatEntry(damage, this.getFallLocation(playerStateFeature), fallFeature.getFallDistance(this.player));
+    public void recordDamage(int attackerId, CombatEntry entry) {
+        this.recheckStatus();
         this.entries.add(entry);
 
         var now = this.player.getAliveTicks();
-        if (damage.getAttacker() instanceof LivingEntity attacker) {
+
+        if (entry.getAttacker() instanceof LivingEntity attacker) {
             this.lastHurtByMob = attackerId;
             this.lastHurtByMobTick = now;
             if (attacker instanceof Player) {
