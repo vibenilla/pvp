@@ -276,16 +276,28 @@ public class CombatManager {
 
     public void recheckStatus() {
         var idleTicks = this.inCombat ? 300 : 100;
+
         if (this.takingDamage && (this.player.isDead() || this.player.getAliveTicks() - this.lastDamageTick > idleTicks)) {
-            this.reset();
-            this.combatEndTick = this.player.getAliveTicks();
+            this.endCombat();
         }
     }
 
     public void reset() {
+        this.endCombat();
+        this.lastHurtByPlayer = null;
+        this.lastHurtByPlayerMemoryTicks = 0;
+        this.lastHurtByMob = -1;
+        this.lastHurtByMobTick = 0L;
+        this.lastDamageTick = 0L;
+        this.combatStartTick = 0L;
+        this.combatEndTick = 0L;
+    }
+
+    private void endCombat() {
         var wasInCombat = this.inCombat;
         this.takingDamage = false;
         this.inCombat = false;
+        this.combatEndTick = this.player.getAliveTicks();
 
         if (wasInCombat) {
             this.onLeaveCombat();
