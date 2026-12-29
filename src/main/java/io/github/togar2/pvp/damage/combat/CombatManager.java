@@ -8,6 +8,8 @@ import io.github.togar2.pvp.utils.RegistryTags;
 import net.kyori.adventure.text.Component;
 import net.kyori.adventure.text.event.ClickEvent;
 import net.kyori.adventure.text.event.HoverEvent;
+import net.kyori.adventure.text.format.NamedTextColor;
+import net.kyori.adventure.text.format.TextDecoration;
 import net.minestom.server.MinecraftServer;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.entity.Entity;
@@ -16,6 +18,8 @@ import net.minestom.server.entity.Player;
 import net.minestom.server.entity.damage.Damage;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.item.ItemStack;
+import net.minestom.server.item.component.EnchantmentList;
+import net.minestom.server.item.component.ItemRarity;
 import net.minestom.server.network.packet.server.play.EndCombatEventPacket;
 import net.minestom.server.network.packet.server.play.EnterCombatEventPacket;
 import org.jspecify.annotations.Nullable;
@@ -136,49 +140,54 @@ public class CombatManager {
             return Component.translatable("death.fell.accident." + heaviestFall.getMessageFallLocation(), this.getEntityName());
         }
 
-        var firstAttacker = heaviestFall.getAttacker();
-        var lastAttacker = lastEntry.getAttacker();
+        var attackerName = heaviestFall.getAttackerName();
+        var killerName = lastEntry.getAttackerName();
 
-        if (firstAttacker != null && firstAttacker != lastAttacker) {
-            var weapon = firstAttacker instanceof LivingEntity ? ((LivingEntity) firstAttacker).getItemInMainHand() : ItemStack.AIR;
-            if (!weapon.isAir() && weapon.has(DataComponents.CUSTOM_NAME)) {
-                return Component.translatable("death.fell.assist.item", this.getEntityName(), EntityUtil.getName(firstAttacker), weapon.get(DataComponents.CUSTOM_NAME));
-            } else {
-                return Component.translatable("death.fell.assist", this.getEntityName(), EntityUtil.getName(firstAttacker));
-            }
-        } else if (lastAttacker != null) {
-            var weapon = lastAttacker instanceof LivingEntity ? ((LivingEntity) lastAttacker).getItemInMainHand() : ItemStack.AIR;
-            if (!weapon.isAir() && weapon.has(DataComponents.CUSTOM_NAME)) {
-                return Component.translatable("death.fell.finish.item", this.getEntityName(), EntityUtil.getName(lastAttacker), weapon.get(DataComponents.CUSTOM_NAME));
-            } else {
-                return Component.translatable("death.fell.finish", this.getEntityName(), EntityUtil.getName(lastAttacker));
-            }
-        } else {
-            return Component.translatable("death.fell.killer", this.getEntityName());
+        if (attackerName != null && !attackerName.equals(killerName)) {
+            return this.getAttackerMessage("death.fell.assist", attackerName, heaviestFall.getAttacker());
         }
+
+        if (killerName != null) {
+            return this.getAttackerMessage("death.fell.finish", killerName, lastEntry.getAttacker());
+        }
+
+        return Component.translatable("death.fell.killer", this.getEntityName());
     }
 
-    private Component getAttackDeathMessage(String id, Damage damage) {
+    private Component getAttackDeathMessage(String messageKey, Damage damage) {
         var source = damage.getSource();
         var attacker = damage.getAttacker();
 
-        if (source != null) {
-            var ownerName = attacker == null ? EntityUtil.getName(source) : EntityUtil.getName(attacker);
-            var weapon = source instanceof LivingEntity living ? living.getItemInMainHand() : ItemStack.AIR;
-            if (!weapon.isAir() && weapon.has(DataComponents.CUSTOM_NAME)) {
-                return Component.translatable(id + ".item", EntityUtil.getName(this.player), ownerName, weapon.get(DataComponents.CUSTOM_NAME));
-            } else {
-                return Component.translatable(id, EntityUtil.getName(this.player), ownerName);
-            }
-        } else {
+        if (attacker == null && source == null) {
             var killer = this.getKillCredit();
-            if (killer == null) {
-                return Component.translatable(id, EntityUtil.getName(this.player));
-            } else {
-                return Component.translatable(id + ".player", EntityUtil.getName(this.player),
-                        EntityUtil.getName(killer));
-            }
+            return killer == null ? Component.translatable(messageKey, this.getEntityName())
+                    : Component.translatable(messageKey + ".player", this.getEntityName(), EntityUtil.getName(killer));
         }
+
+        var name = EntityUtil.getName(attacker != null ? attacker : source);
+        return this.getAttackerMessage(messageKey, name, attacker);
+    }
+
+    private Component getAttackerMessage(String messageKey, Component name, @Nullable Entity attacker) {
+        var weapon = attacker instanceof LivingEntity living ? living.getItemInMainHand() : ItemStack.AIR;
+        var customName = weapon.get(DataComponents.CUSTOM_NAME);
+
+        if (weapon.isAir() || customName == null) {
+            return Component.translatable(messageKey, this.getEntityName(), name);
+        }
+
+        var rarity = weapon.get(DataComponents.RARITY, ItemRarity.COMMON);
+        var enchanted = !weapon.get(DataComponents.ENCHANTMENTS, EnchantmentList.EMPTY).enchantments().isEmpty();
+        var color = switch (rarity) {
+            case COMMON -> enchanted ? NamedTextColor.AQUA : NamedTextColor.WHITE;
+            case UNCOMMON -> enchanted ? NamedTextColor.AQUA : NamedTextColor.YELLOW;
+            case RARE -> enchanted ? NamedTextColor.LIGHT_PURPLE : NamedTextColor.AQUA;
+            case EPIC -> NamedTextColor.LIGHT_PURPLE;
+        };
+
+        var itemName = Component.empty().append(customName).decorate(TextDecoration.ITALIC);
+        var displayName = Component.translatable("chat.square_brackets", itemName).color(color).hoverEvent(weapon);
+        return Component.translatable(messageKey + ".item", this.getEntityName(), name, displayName);
     }
 
     private @Nullable LivingEntity getKillCredit() {
