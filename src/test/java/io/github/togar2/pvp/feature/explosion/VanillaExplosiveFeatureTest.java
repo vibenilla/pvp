@@ -22,6 +22,7 @@ import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnvTest
 public final class VanillaExplosiveFeatureTest {
@@ -83,6 +84,50 @@ public final class VanillaExplosiveFeatureTest {
             assertEquals("true", instance.getBlock(0, 40, 0).getProperty("lit"));
             assertEquals(Block.AIR, instance.getBlock(0, 41, 0));
             assertEquals(1, player.getItemInMainHand().get(DataComponents.DAMAGE, 0));
+        } finally {
+            MinecraftServer.getGlobalEventHandler().removeChild(node);
+        }
+    }
+
+    @Test
+    public void sneakingPlacesFireInsteadOfPrimingTnt(Env env) {
+        var node = this.addExplosiveFeature();
+
+        try {
+            var instance = env.createFlatInstance();
+            var player = this.createPlayer(env, instance);
+            var flintAndSteel = ItemStack.of(Material.FLINT_AND_STEEL);
+            player.setItemInMainHand(flintAndSteel);
+            player.refreshInput(false, false, false, false, false, true, false);
+            instance.setBlock(0, 40, 0, Block.TNT);
+
+            this.useItemOnBlock(player, flintAndSteel, new BlockVec(0, 40, 0), BlockFace.TOP);
+
+            assertTrue(instance.getBlock(0, 40, 0).compare(Block.TNT));
+            assertTrue(instance.getBlock(0, 41, 0).compare(Block.FIRE));
+        } finally {
+            MinecraftServer.getGlobalEventHandler().removeChild(node);
+        }
+    }
+
+    @Test
+    public void adventurePlayersCannotPlaceFireOrLightCampfires(Env env) {
+        var node = this.addExplosiveFeature();
+
+        try {
+            var instance = env.createFlatInstance();
+            var player = this.createPlayer(env, instance);
+            var flintAndSteel = ItemStack.of(Material.FLINT_AND_STEEL);
+            player.setGameMode(GameMode.ADVENTURE);
+            player.setItemInMainHand(flintAndSteel);
+            instance.setBlock(0, 40, 0, Block.STONE);
+            instance.setBlock(2, 40, 0, Block.CAMPFIRE.withProperty("lit", "false"));
+
+            this.useItemOnBlock(player, flintAndSteel, new BlockVec(0, 40, 0), BlockFace.TOP);
+            this.useItemOnBlock(player, flintAndSteel, new BlockVec(2, 40, 0), BlockFace.TOP);
+
+            assertTrue(instance.getBlock(0, 41, 0).air());
+            assertEquals("false", instance.getBlock(2, 40, 0).getProperty("lit"));
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
         }
