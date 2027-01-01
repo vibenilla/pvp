@@ -1,7 +1,9 @@
 package io.github.togar2.pvp.feature.explosion;
 
+import io.github.togar2.pvp.entity.explosion.CrystalEntity;
 import io.github.togar2.pvp.feature.CombatFeatures;
 import io.github.togar2.pvp.feature.FeatureType;
+import io.github.togar2.pvp.feature.fall.FallFeature;
 import io.github.togar2.pvp.feature.fall.VanillaFallFeature;
 import net.minestom.server.coordinate.Pos;
 import net.kyori.adventure.nbt.CompoundBinaryTag;
@@ -134,5 +136,20 @@ public final class VanillaExplosionSupplierTest {
         assertTrue(instance.getBlock(1, 40, 0).air());
         assertTrue(instance.getEntities().stream()
                 .anyMatch(entity -> entity instanceof ItemEntity item && item.getItemStack().material() == Material.STONE));
+    }
+
+    @Test
+    public void windBurstDoesNotMoveEndCrystals(Env env) {
+        var instance = env.createFlatInstance();
+        var position = new Pos(8.5, 40.0, 8.5);
+        var crystal = new CrystalEntity();
+        crystal.setInstance(instance, position).join();
+
+        VanillaExplosionSupplier.windBurst(instance, null, new Pos(10.0, 40.1, 8.5), 1.2F, 1.22F, FallFeature.NO_OP);
+
+        for (var tick = 0; tick < 5; tick++) env.tick();
+
+        assertFalse(crystal.isRemoved());
+        assertEquals(position, crystal.getPosition());
     }
 }
