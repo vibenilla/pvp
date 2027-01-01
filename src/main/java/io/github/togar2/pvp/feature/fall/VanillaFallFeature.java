@@ -309,7 +309,7 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
         var landingPos = getOnPos(entity, previousPosition, position, true, 0.2F);
         var block = instance.getBlock(landingPos);
         var adjustedFallDistance = this.adjustFallDistance(block, fallDistance);
-        var damageModifier = this.getDamageModifier(entity, block);
+        var damageModifier = this.getDamageModifier(block);
         var damageType = this.getDamageType(block);
 
         if (Boolean.TRUE.equals(entity.getTag(EXTRA_FALL_PARTICLES))) {
@@ -663,41 +663,34 @@ public class VanillaFallFeature implements FallFeature, RegistrableFeature {
     }
 
     private double adjustFallDistance(Block block, double fallDistance) {
-        if (this.isBed(block)) return fallDistance * 0.5;
-        if (this.isPointedDripstoneStalagmiteTip(block)) return fallDistance + 2.5;
+        if (this.halvesFallDistance(block)) return fallDistance * 0.5;
+        if (this.isStalagmiteTip(block)) return fallDistance + 2.5;
 
         return fallDistance;
     }
 
-    private double getDamageModifier(LivingEntity entity, Block block) {
-        if (this.isPointedDripstoneStalagmiteTip(block)) return 2.0;
+    private double getDamageModifier(Block block) {
+        if (this.isStalagmiteTip(block)) return 2.0;
         if (block.compare(Block.POWDER_SNOW)) return 0.0;
-        if (block.compare(Block.SLIME_BLOCK) && !this.isSuppressingBounce(entity)) return 0.0;
+        if (block.compare(Block.SLIME_BLOCK)) return 0.0;
         if (block.compare(Block.HAY_BLOCK) || block.compare(Block.HONEY_BLOCK)) return 0.2;
 
         return 1.0;
     }
 
-    private boolean isSuppressingBounce(LivingEntity entity) {
-        if (entity instanceof Player player) {
-            return player.isSneaking() || player.inputs().shift();
-        }
-
-        return entity.isSneaking();
-    }
-
     private RegistryKey<DamageType> getDamageType(Block block) {
-        if (this.isPointedDripstoneStalagmiteTip(block)) return DamageType.STALAGMITE;
+        if (this.isStalagmiteTip(block)) return DamageType.STALAGMITE;
 
         return DamageType.FALL;
     }
 
-    private boolean isBed(Block block) {
-        return block.key().value().endsWith("_bed");
+    private boolean halvesFallDistance(Block block) {
+        return block.compare(Block.SHELF_MUSHROOM)
+                || block.key().value().endsWith("_bed") && !block.compare(Block.STRAW_BED);
     }
 
-    private boolean isPointedDripstoneStalagmiteTip(Block block) {
-        return block.compare(Block.POINTED_DRIPSTONE)
+    private boolean isStalagmiteTip(Block block) {
+        return (block.compare(Block.POINTED_DRIPSTONE) || block.compare(Block.ICICLE))
                 && "up".equals(block.getProperty("vertical_direction"))
                 && "tip".equals(block.getProperty("thickness"));
     }

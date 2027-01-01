@@ -64,7 +64,7 @@ public final class VanillaFallFeatureTest {
     }
 
     @Test
-    public void sneakingOnSlimeBlockDoesNotPreventFallDamage(Env env) {
+    public void slimeBlockPreventsFallDamageWhenSneaking(Env env) {
         var node = this.addFallFeature();
 
         try {
@@ -80,7 +80,7 @@ public final class VanillaFallFeatureTest {
             this.move(player, new Pos(0.0, 42.0, 0.0), false);
             this.move(player, new Pos(0.0, 40.0, 0.0), true);
 
-            assertEquals(16.0F, player.getHealth());
+            assertEquals(20.0F, player.getHealth());
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
         }
@@ -226,6 +226,36 @@ public final class VanillaFallFeatureTest {
             this.move(faller, new Pos(8.0, 40.0, 8.0), true);
 
             assertTrue(sounds.collect().stream().anyMatch(packet -> packet.soundEvent().key().equals(expectedSound)));
+        } finally {
+            MinecraftServer.getGlobalEventHandler().removeChild(node);
+        }
+    }
+
+    @Test
+    public void landingBlocksChangeFallDamage(Env env) {
+        var icicle = Block.ICICLE.withProperty("vertical_direction", "up").withProperty("thickness", "tip");
+
+        assertEquals(13.0F, this.healthAfterFall(env, Block.STONE));
+        assertEquals(18.0F, this.healthAfterFall(env, Block.WHITE_BED));
+        assertEquals(18.0F, this.healthAfterFall(env, Block.SHELF_MUSHROOM));
+        assertEquals(13.0F, this.healthAfterFall(env, Block.STRAW_BED));
+        assertEquals(1.0F, this.healthAfterFall(env, icicle));
+    }
+
+    private float healthAfterFall(Env env, Block block) {
+        var node = this.addFallFeature();
+
+        try {
+            var instance = env.createFlatInstance();
+            instance.setBlock(8, 39, 8, block);
+            var player = env.createPlayer(instance, new Pos(8.5, 50.0, 8.5));
+            player.setGameMode(GameMode.SURVIVAL);
+            this.confirmTeleport(player);
+
+            for (var y = 48.0; y > 40.0; y -= 2.0) this.move(player, new Pos(8.5, y, 8.5), false);
+
+            this.move(player, new Pos(8.5, 40.0, 8.5), true);
+            return player.getHealth();
         } finally {
             MinecraftServer.getGlobalEventHandler().removeChild(node);
         }
