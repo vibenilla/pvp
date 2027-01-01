@@ -339,7 +339,7 @@ public final class VanillaExplosiveFeature implements ExplosiveFeature, Registra
 
         if (player.getGameMode() == GameMode.SPECTATOR) return;
 
-        if (block.compare(Block.TNT)) {
+        if (block.compare(Block.TNT) && !this.shouldSuppressUse(player)) {
             if (player.getGameMode() == GameMode.ADVENTURE
                 && !stack.get(DataComponents.CAN_BREAK, BlockPredicates.NEVER).test(block, instance.registries())) return;
 
@@ -349,6 +349,9 @@ public final class VanillaExplosiveFeature implements ExplosiveFeature, Registra
             this.useIgnitionItem(player, event.getHand(), stack);
             return;
         }
+
+        if (player.getGameMode() == GameMode.ADVENTURE
+                && !stack.get(DataComponents.CAN_PLACE_ON, BlockPredicates.NEVER).test(block, instance.registries())) return;
 
         if (this.lightBlock(instance, position, block, stack.material(), player)) {
             this.useIgnitionItem(player, event.getHand(), stack);
