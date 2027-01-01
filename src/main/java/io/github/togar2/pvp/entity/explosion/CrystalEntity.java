@@ -28,6 +28,9 @@ public class CrystalEntity extends Entity implements DamageableEntity {
     }
 
     @Override
+    protected void movementTick() {}
+
+    @Override
     public void update(long time) {
         if (this.fire && !this.instance.getBlock(this.position).compare(Block.FIRE)) {
             this.instance.setBlock(this.position, Block.FIRE);
