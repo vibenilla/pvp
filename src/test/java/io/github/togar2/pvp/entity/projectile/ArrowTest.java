@@ -3,6 +3,7 @@ package io.github.togar2.pvp.entity.projectile;
 import io.github.togar2.pvp.enchantment.CombatEnchantments;
 import io.github.togar2.pvp.feature.CombatFeatures;
 import io.github.togar2.pvp.feature.FeatureType;
+import net.kyori.adventure.nbt.CompoundBinaryTag;
 import net.minestom.server.ServerFlag;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
@@ -11,10 +12,12 @@ import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.network.packet.server.play.EntityPositionAndRotationPacket;
 import net.minestom.server.network.packet.server.play.EntityTeleportPacket;
+import net.minestom.server.network.packet.server.play.EntityVelocityPacket;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -136,5 +139,64 @@ public final class ArrowTest {
         assertTrue(arrow.isStuck());
         assertTrue(teleports.collect().stream().anyMatch(packet -> packet.entityId() == arrow.getEntityId()));
         assertFalse(moves.collect().stream().anyMatch(packet -> packet.entityId() == arrow.getEntityId()));
+    }
+
+    @Test
+    public void explosionDoesNotPushAStuckArrow(Env environment) {
+        CombatEnchantments.registerAll();
+        var featureSet = CombatFeatures.empty()
+                .add(CombatFeatures.VANILLA_ENCHANTMENT)
+                .add(CombatFeatures.VANILLA_EFFECT)
+                .add(CombatFeatures.VANILLA_FALL)
+                .add(CombatFeatures.VANILLA_EXPLOSION)
+                .build();
+
+        var instance = environment.createFlatInstance();
+        instance.setExplosionSupplier(featureSet.get(FeatureType.EXPLOSION).getExplosionSupplier());
+        var connection = environment.createConnection();
+        connection.connect(instance, new Pos(8.0, 41.0, 12.0));
+
+        for (var y = 40; y <= 44; y++) {
+            for (var x = 6; x <= 10; x++) {
+                instance.setBlock(x, y, 0, Block.STONE);
+            }
+        }
+
+        var arrow = new Arrow(null, featureSet.get(FeatureType.EFFECT), featureSet.get(FeatureType.ENCHANTMENT));
+        arrow.setInstance(instance, new Pos(8.5, 41.7, 3.5)).join();
+        arrow.shootFromRotation(0.0F, 180.0F, 0.0F, 3.0, 0.0);
+        environment.tick();
+        assertTrue(arrow.isStuck());
+        var position = arrow.getPosition();
+
+        var velocities = connection.trackIncoming(EntityVelocityPacket.class);
+        instance.explode(8.5F, 42.0F, 3.0F, 4.0F, CompoundBinaryTag.builder()
+                .putBoolean("breakBlocks", false)
+                .build());
+        environment.tick();
+
+        assertEquals(Vec.ZERO, arrow.getVelocity());
+        assertEquals(position, arrow.getPosition());
+        assertFalse(velocities.collect().stream().anyMatch(packet -> packet.entityId() == arrow.getEntityId()));
+    }
+
+    @Test
+    public void explosionPushesAFlyingArrow(Env environment) {
+        CombatEnchantments.registerAll();
+        var featureSet = CombatFeatures.empty()
+                .add(CombatFeatures.VANILLA_ENCHANTMENT)
+                .add(CombatFeatures.VANILLA_EFFECT)
+                .add(CombatFeatures.VANILLA_FALL)
+                .add(CombatFeatures.VANILLA_EXPLOSION)
+                .build();
+
+        var instance = environment.createFlatInstance();
+        instance.setExplosionSupplier(featureSet.get(FeatureType.EXPLOSION).getExplosionSupplier());
+        var arrow = new Arrow(null, featureSet.get(FeatureType.EFFECT), featureSet.get(FeatureType.ENCHANTMENT));
+        arrow.setInstance(instance, new Pos(8.5, 60.0, 8.5)).join();
+
+        instance.explode(8.5F, 60.0F, 10.5F, 4.0F);
+
+        assertTrue(arrow.getVelocity().z() < 0.0);
     }
 }

@@ -2,6 +2,7 @@ package io.github.togar2.pvp.feature.explosion;
 
 import io.github.togar2.pvp.entity.CombatExperienceOrb;
 import io.github.togar2.pvp.entity.DamageableEntity;
+import io.github.togar2.pvp.entity.projectile.AbstractArrow;
 import io.github.togar2.pvp.entity.projectile.CustomEntityProjectile;
 import io.github.togar2.pvp.events.ExplosionEvent;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
@@ -187,6 +188,8 @@ public final class VanillaExplosionSupplier implements ExplosionSupplier {
         }
 
         if (wind || entity.getVehicle() != null || entity.getEntityMeta() instanceof ArmorStandMeta stand && stand.isMarker()) return;
+
+        if (entity instanceof AbstractArrow arrow && arrow.isStuck()) return;
 
         var power = exposure * multiplier;
 
