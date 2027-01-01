@@ -161,6 +161,9 @@ public abstract class AbstractArrow extends CustomEntityProjectile {
 
     @Override
     protected boolean canHit(Entity entity) {
+        if (entity instanceof Player player && this.getShooter() instanceof Player shooter
+                && !EntityUtil.canHarmPlayer(shooter, player)) return false;
+
         return super.canHit(entity) && !this.piercingIgnore.contains(entity.getEntityId());
     }
 

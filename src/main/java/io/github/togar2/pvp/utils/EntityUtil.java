@@ -132,4 +132,9 @@ public class EntityUtil {
 			e.printStackTrace();
 		}
 	}
+
+    public static boolean canHarmPlayer(Player attacker, Player target) {
+        var team = attacker.getTeam();
+        return team == null || team != target.getTeam() || team.isAllowFriendlyFire();
+    }
 }

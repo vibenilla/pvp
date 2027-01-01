@@ -190,6 +190,12 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
             return;
         }
 
+        if (entity instanceof Player player && attacker instanceof Player attackingPlayer
+                && !EntityUtil.canHarmPlayer(attackingPlayer, player)) {
+            event.setCancelled(true);
+            return;
+        }
+
         if (this.isImmuneToDamageFromEnchantments(entity, damage, damageType)) {
             event.setCancelled(true);
             return;
