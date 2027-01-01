@@ -3,6 +3,8 @@ package io.github.togar2.pvp.feature.attack;
 import io.github.togar2.pvp.entity.DamageableEntity;
 import io.github.togar2.pvp.entity.projectile.WindCharge;
 import io.github.togar2.pvp.feature.damage.VanillaDamageFeature;
+import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
+import io.github.togar2.pvp.feature.enchantment.VanillaEnchantmentFeature;
 import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
 import io.github.togar2.pvp.feature.knockback.VehicleKnockback;
 import io.github.togar2.pvp.player.CombatPlayer;
@@ -19,6 +21,7 @@ import net.minestom.server.item.ItemStack;
 import net.minestom.server.item.component.AttackRange;
 import net.minestom.server.network.packet.server.play.ParticlePacket;
 import net.minestom.server.particle.Particle;
+import net.minestom.server.property.ServerProperties;
 import net.minestom.server.sound.SoundEvent;
 import net.minestom.server.utils.PacketSendingUtils;
 
@@ -84,6 +87,16 @@ final class AttackEffects {
             }
         } else {
             CombatPlayer.withoutVelocityUpdate(living, () -> feature.applyAttackKnockback(attacker, living, strength));
+        }
+    }
+
+    static void ignite(EnchantmentFeature feature, LivingEntity target, int fireAspect) {
+        if (fireAspect <= 0) return;
+
+        var fireTicks = feature.getFireDuration(target, fireAspect * 4 * ServerProperties.SERVER_TICKS_PER_SECOND.get());
+
+        if (target.getFireTicks() < fireTicks) {
+            VanillaEnchantmentFeature.setScaledFireTicks(target, fireTicks);
         }
     }
 

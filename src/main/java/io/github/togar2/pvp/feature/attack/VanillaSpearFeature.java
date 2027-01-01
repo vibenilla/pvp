@@ -13,6 +13,7 @@ import io.github.togar2.pvp.feature.fall.FallFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
+import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
 import io.github.togar2.pvp.feature.state.PlayerStateFeature;
 import io.github.togar2.pvp.player.CombatPlayer;
 import io.github.togar2.pvp.utils.ChunkBlockGetter;
@@ -23,6 +24,7 @@ import io.github.togar2.pvp.utils.RegistryTags;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.key.Key;
 import net.kyori.adventure.sound.Sound;
+import net.minestom.server.item.component.EnchantmentList;
 import net.minestom.server.property.ServerProperties;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
@@ -239,7 +241,8 @@ public final class VanillaSpearFeature implements SpearFeature, RegistrableFeatu
                          boolean damage, boolean knockback, boolean dismount) {
         if (target.getEntityMeta() instanceof InteractionMeta interaction && !interaction.getResponse()) return false;
 
-        var bonus = this.enchantmentFeature.getAttackDamage(stack, target);
+        var attackWeapon = VanillaTridentFeature.attackWeapon(player);
+        var bonus = this.enchantmentFeature.getAttackDamage(attackWeapon, target);
 
         if (player.getItemUseHand() != hand) {
             var progress = (float) this.attackCooldownFeature.getAttackCooldownProgress(player);
@@ -260,7 +263,7 @@ public final class VanillaSpearFeature implements SpearFeature, RegistrableFeatu
         if (knockback) {
             if (!damaged) AttackEffects.knockback(this.knockbackFeature, player, target, 0.4F, beforeHit, false);
 
-            var extra = this.enchantmentFeature.getKnockback(player, stack);
+            var extra = this.enchantmentFeature.getKnockback(player, attackWeapon);
             AttackEffects.knockback(this.knockbackFeature, player, target, extra, beforeHit, false);
         }
 
@@ -280,6 +283,11 @@ public final class VanillaSpearFeature implements SpearFeature, RegistrableFeatu
             if (target instanceof LivingEntity living) this.enchantmentFeature.onUserDamaged(living, player);
 
             this.enchantmentFeature.onTargetDamaged(player, target, stack);
+
+            if (target instanceof LivingEntity living && this.enchantmentFeature != EnchantmentFeature.NO_OP) {
+                AttackEffects.ignite(this.enchantmentFeature, living,
+                        stack.get(DataComponents.ENCHANTMENTS, EnchantmentList.EMPTY).level(Enchantment.FIRE_ASPECT));
+            }
         }
 
         var weapon = stack.get(DataComponents.WEAPON);
