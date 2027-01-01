@@ -7,6 +7,7 @@ import net.minestom.server.ServerFlag;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.coordinate.Vec;
 import net.minestom.server.entity.EntityType;
+import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.instance.block.Block;
 import net.minestom.server.network.packet.server.play.EntityPositionAndRotationPacket;
@@ -15,11 +16,45 @@ import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 @EnvTest
 public final class ArrowTest {
+    @Test
+    public void arrowPassesThroughATeammateWithoutFriendlyFire(Env environment) {
+        CombatEnchantments.registerAll();
+        var featureSet = CombatFeatures.empty()
+                .add(CombatFeatures.VANILLA_ENCHANTMENT)
+                .add(CombatFeatures.VANILLA_EFFECT)
+                .build();
+        var team = environment.process().team().createTeam("arrow-friendly-fire");
+        team.setAllowFriendlyFire(false);
+
+        try {
+            var instance = environment.createFlatInstance();
+            var shooter = environment.createPlayer(instance, new Pos(8.0, 40.0, 2.0));
+            var teammate = environment.createPlayer(instance, new Pos(8.0, 40.0, 7.5));
+            var enemy = environment.createPlayer(instance, new Pos(8.0, 40.0, 8.9));
+            shooter.setTeam(team);
+            teammate.setTeam(team);
+            teammate.setGameMode(GameMode.SURVIVAL);
+            enemy.setGameMode(GameMode.SURVIVAL);
+
+            var arrow = new Arrow(shooter, featureSet.get(FeatureType.EFFECT), featureSet.get(FeatureType.ENCHANTMENT));
+            arrow.setInstance(instance, new Pos(8.0, 41.0, 6.0)).join();
+            arrow.setVelocity(new Vec(0.0, 0.0, 3.0 * ServerFlag.SERVER_TICKS_PER_SECOND));
+
+            environment.tick();
+
+            assertEquals(20.0F, teammate.getHealth());
+            assertTrue(enemy.getHealth() < 20.0F);
+        } finally {
+            environment.process().team().deleteTeam(team);
+        }
+    }
+
     @Test
     public void piercingArrowHitsSeveralTargetsInOneTick(Env env) {
         CombatEnchantments.registerAll();

@@ -5,6 +5,7 @@ import net.minestom.server.MinecraftServer;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Pos;
 import net.minestom.server.entity.EntityType;
+import net.minestom.server.entity.GameMode;
 import net.minestom.server.entity.LivingEntity;
 import net.minestom.server.entity.PlayerHand;
 import net.minestom.server.entity.damage.Damage;
@@ -132,6 +133,32 @@ public final class VanillaDamageFeatureTest {
                 assertEquals(1.0F, packet.pitch());
             });
         } finally {
+            MinecraftServer.getGlobalEventHandler().removeChild(node);
+        }
+    }
+
+    @Test
+    public void teammatesOnlyTakeDamageWithFriendlyFire(Env env) {
+        var node = this.addDamageFeature();
+        var team = MinecraftServer.getTeamManager().createTeam("damage-friendly-fire");
+
+        try {
+            var instance = this.createFlatInstance(env);
+            var attacker = env.createPlayer(instance, new Pos(0.0, 40.0, 1.0));
+            var teammate = env.createPlayer(instance, new Pos(0.0, 40.0, 0.0));
+            teammate.setGameMode(GameMode.SURVIVAL);
+            attacker.setTeam(team);
+            teammate.setTeam(team);
+
+            team.setAllowFriendlyFire(false);
+            assertFalse(teammate.damage(new Damage(DamageType.PLAYER_ATTACK, attacker, attacker, null, 5.0F)));
+            assertEquals(20.0F, teammate.getHealth());
+
+            team.setAllowFriendlyFire(true);
+            assertTrue(teammate.damage(new Damage(DamageType.PLAYER_ATTACK, attacker, attacker, null, 5.0F)));
+            assertEquals(15.0F, teammate.getHealth());
+        } finally {
+            MinecraftServer.getTeamManager().deleteTeam(team);
             MinecraftServer.getGlobalEventHandler().removeChild(node);
         }
     }
