@@ -264,7 +264,7 @@ public class VanillaDamageFeature implements DamageFeature, RegistrableFeature {
         }
 
         amount = this.armorFeature.getDamageWithProtection(entity, damageType, amount,
-                attacker instanceof LivingEntity livingAttacker ? livingAttacker : null);
+                damage.getSource() instanceof LivingEntity directAttacker ? directAttacker : null);
 
         damage.setAmount(amount);
         var finalDamageEvent = new FinalDamageEvent(entity, damage, 10, shouldAnimate);

@@ -5,6 +5,7 @@ import io.github.togar2.pvp.feature.FeatureType;
 import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
+import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
 import io.github.togar2.pvp.utils.CombatVersion;
 import net.minestom.server.MinecraftServer;
 import net.minestom.server.entity.LivingEntity;
@@ -68,21 +69,13 @@ public class VanillaArmorFeature implements ArmorFeature {
                 (float) entity.getAttributeValue(Attribute.ARMOR_TOUGHNESS)
         );
 
-        if (attacker != null && this.isWeaponDamage(damageType)) {
+        if (attacker != null) {
             fraction = Math.clamp(this.enchantmentFeature.modifyConditionalValue(
-                    attacker.getItemInMainHand(), EffectComponent.ARMOR_EFFECTIVENESS, fraction
+                    VanillaTridentFeature.attackWeapon(attacker), EffectComponent.ARMOR_EFFECTIVENESS, fraction
             ), 0.0F, 1.0F);
         }
 
         return amount * (1.0F - fraction);
-    }
-
-    private boolean isWeaponDamage(RegistryKey<DamageType> damageType) {
-        return damageType.equals(DamageType.PLAYER_ATTACK)
-                || damageType.equals(DamageType.MOB_ATTACK)
-                || damageType.equals(DamageType.MOB_ATTACK_NO_AGGRO)
-                || damageType.equals(DamageType.MACE_SMASH)
-                || damageType.equals(DamageType.SPEAR);
     }
 
     protected float getDamageWithEnchantments(LivingEntity entity, DamageType damageType, float amount) {
