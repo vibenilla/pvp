@@ -8,7 +8,6 @@ import io.github.togar2.pvp.feature.config.DefinedFeature;
 import io.github.togar2.pvp.feature.config.FeatureConfiguration;
 import io.github.togar2.pvp.feature.cooldown.AttackCooldownFeature;
 import io.github.togar2.pvp.feature.enchantment.EnchantmentFeature;
-import io.github.togar2.pvp.feature.enchantment.VanillaEnchantmentFeature;
 import io.github.togar2.pvp.feature.food.ExhaustionFeature;
 import io.github.togar2.pvp.feature.item.ItemDamageFeature;
 import io.github.togar2.pvp.feature.projectile.VanillaTridentFeature;
@@ -16,7 +15,6 @@ import io.github.togar2.pvp.feature.knockback.KnockbackFeature;
 import io.github.togar2.pvp.utils.CombatVersion;
 import io.github.togar2.pvp.utils.ViewUtil;
 import net.kyori.adventure.sound.Sound;
-import net.minestom.server.property.ServerProperties;
 import net.minestom.server.collision.BoundingBox;
 import net.minestom.server.component.DataComponents;
 import net.minestom.server.coordinate.Point;
@@ -226,15 +224,7 @@ public class VanillaAttackFeature implements AttackFeature, RegistrableFeature {
     private void applyEnchantments(LivingEntity attacker, LivingEntity target, AttackValues.Final attack, ItemStack weapon) {
         this.enchantmentFeature.onUserDamaged(target, attacker);
         this.enchantmentFeature.onTargetDamaged(attacker, target, weapon);
-
-        if (attack.fireAspect() <= 0) return;
-
-        var fireTicks = attack.fireAspect() * 4 * ServerProperties.SERVER_TICKS_PER_SECOND.get();
-        var adjustedFireTicks = this.enchantmentFeature.getFireDuration(target, fireTicks);
-
-        if (target.getFireTicks() < adjustedFireTicks) {
-            VanillaEnchantmentFeature.setScaledFireTicks(target, adjustedFireTicks);
-        }
+        AttackEffects.ignite(this.enchantmentFeature, target, attack.fireAspect());
     }
 
     private void playAttackSounds(LivingEntity attacker, AttackValues.Final attack) {
