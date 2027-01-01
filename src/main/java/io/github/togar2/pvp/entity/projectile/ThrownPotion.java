@@ -70,7 +70,8 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
         } else if (!potions.isEmpty()) {
             if (this.lingering) {
                 var areaEffectCloud = new AreaEffectCloud(potionContents, this.getShooter(), this.effectFeature);
-                areaEffectCloud.setInstance(Objects.requireNonNull(this.getInstance()), this.getPosition());
+                areaEffectCloud.setInstance(Objects.requireNonNull(this.getInstance()),
+                        entity == null ? this.getPosition() : entity.getPosition());
             } else {
                 this.applySplash(potionContents, entity);
             }
@@ -138,7 +139,7 @@ public class ThrownPotion extends CustomEntityProjectile implements ItemHoldingP
 
         var margin = this.computeMargin();
         for (var entity : entities) {
-            if (entity.getEntityType() == EntityType.ARMOR_STAND) continue;
+            if (entity.isDead() || entity.getEntityType() == EntityType.ARMOR_STAND) continue;
 
             var distanceSquared = this.getBoxDistanceSquared(entity, margin);
             if (distanceSquared >= 16.0) continue;

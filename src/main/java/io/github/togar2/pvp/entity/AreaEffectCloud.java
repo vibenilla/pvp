@@ -118,7 +118,7 @@ public final class AreaEffectCloud extends Entity {
                 EntityTracker.Target.ENTITIES,
                 entity -> {
 
-                    if (!(entity instanceof LivingEntity livingEntity)) {
+                    if (!(entity instanceof LivingEntity livingEntity) || livingEntity.isDead()) {
                         return;
                     }
 
@@ -138,7 +138,7 @@ public final class AreaEffectCloud extends Entity {
 
         for (var entity : this.nearbyVictims) {
 
-            if (this.victims.containsKey(entity)) {
+            if (this.victims.containsKey(entity) || this.getHorizontalDistanceSquared(entity) > radius * radius) {
                 continue;
             }
 
@@ -153,7 +153,8 @@ public final class AreaEffectCloud extends Entity {
                     return;
                 }
 
-                this.meta.setRadius(Math.min(MAX_RADIUS, radius));
+                radius = Math.min(MAX_RADIUS, radius);
+                this.meta.setRadius(radius);
             }
 
             if (this.durationOnUse != 0) {
