@@ -17,7 +17,7 @@ import net.minestom.server.item.component.AttributeList;
 import net.minestom.server.item.component.EnchantmentList;
 import net.minestom.server.item.enchant.Enchantment;
 import net.minestom.server.network.packet.client.play.ClientClickWindowPacket;
-import net.minestom.server.network.packet.server.play.SoundEffectPacket;
+import net.minestom.server.network.packet.server.play.EntitySoundEffectPacket;
 import net.minestom.server.utils.inventory.PlayerInventoryUtils;
 import net.minestom.testing.Env;
 import net.minestom.testing.EnvTest;
@@ -142,10 +142,13 @@ public final class VanillaEquipmentFeatureTest {
             var connection = env.createConnection();
             var player = connection.connect(instance, new Pos(0.0, 40.0, 0.0));
             var helmet = ItemStack.of(Material.DIAMOND_HELMET);
-            player.setEquipment(EquipmentSlot.HELMET, helmet);
             env.tick();
 
-            var sounds = connection.trackIncoming(SoundEffectPacket.class);
+            var equipSounds = connection.trackIncoming(EntitySoundEffectPacket.class);
+            player.setEquipment(EquipmentSlot.HELMET, helmet);
+            assertEquals(1, equipSounds.collect().size());
+
+            var sounds = connection.trackIncoming(EntitySoundEffectPacket.class);
             player.setEquipment(EquipmentSlot.HELMET, helmet.with(DataComponents.DAMAGE, 1));
 
             assertTrue(sounds.collect().isEmpty());
